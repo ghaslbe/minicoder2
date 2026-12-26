@@ -30,6 +30,9 @@ Die Dateiwerkzeuge bleiben innerhalb des beim Start gewaehlten Projekts.
 Externe Pfade und Symlink-Ziele werden abgelehnt, mehrfach verlinkte Dateien
 nicht geoeffnet. Sichtbare Shell-Ausbrueche wie `../`, globale Installationen
 und typische Host-Eingriffe wie `defaults` oder `killall` werden blockiert.
+`kill` ist nur fuer Prozesse erlaubt, die `mc` selbst gestartet hat oder
+verfolgt (siehe `run` unten); Umleitungen wie `kill <pid> 2>/dev/null` sind
+dabei zulaessig.
 `--yes` bleibt autonom, ohne weitere Freigaben oder externe Abhaengigkeiten.
 
 Shell-Prozesse bekommen projektlokale Home-/Cache-/Temp-Verzeichnisse unter
@@ -424,7 +427,8 @@ lästig), stehen die Einstellungen einmal in `~/.mc.json` — danach reicht
 
 Unterstützte Schlüssel: `base_url`, `model`, `api_key`, `headers` (Objekt oder
 String), `proxy`, `ca_bundle`, `check`, `fence`, `verbose`, `max_steps`,
-`keep_context`, `tool_mode`, `context_length`. Ein anderer Ort geht per `MC_CONFIG=<pfad>`. **Rangfolge
+`keep_context`, `tool_mode`, `context_length`, `frequency_penalty`,
+`max_tokens_per_call`, `max_tokens_growth`. Ein anderer Ort geht per `MC_CONFIG=<pfad>`. **Rangfolge
 überall: CLI-Flag > Env-Variable > Konfig-Datei > eingebauter Default.**
 
 ### Umgebungsvariablen
@@ -444,6 +448,9 @@ String), `proxy`, `ca_bundle`, `check`, `fence`, `verbose`, `max_steps`,
 | `MC_FENCE`      | `1` (an)                    | `0` = Fence-Modus abschalten (JSON-Strings) |
 | `MC_TOOL_MODE`  | `text`                      | `native` = strukturierte Tool-Aufrufe statt Action-Fences |
 | `MC_CONTEXT_LENGTH` | `32768`                 | Kontextbudget fuer Cloud-Pruning und `/model-reset` |
+| `MC_FREQUENCY_PENALTY` | `0.3`, bei Splash `0` | Anti-Wiederholungs-Bremse im Request; `0` = Feld weglassen |
+| `MC_MAX_TOKENS` | `4000`                     | Antwort-Limit pro einzelnem Request; `0` = keins |
+| `MC_MAX_TOKENS_GROWTH` | `8`                 | Im nativen Modus wird das Antwort-Limit bei einer abgeschnittenen Antwort ohne Kontextdruck verdoppelt, höchstens bis zu diesem Vielfachen und einem Viertel des Kontextfensters; `1` = aus |
 
 ### Native Tools und Prompt-Cache
 
@@ -460,11 +467,26 @@ oder interaktiv `/settings tool_mode native`. Zurueck mit `--tool-mode text`.
 muessen das Chat-Completions-Tool-Protokoll unterstuetzen; es gibt keinen
 stillen automatischen Wechsel des Modus bei einem API-Fehler.
 
+Ohne ausdrueckliches `--tool-mode` schaltet `mc` in zwei Faellen selbst auf
+`native` um und meldet das beim Start: wenn Ollama fuer das Modell
+Tool-Calling meldet, und wenn der Endpunkt ein Splash-Server ist
+(`owned_by: "splash"` in `/v1/models`). Bei Splash wird ausserdem die
+`frequency_penalty` nicht gesendet: Splash wendet sie streng an, in laengerem
+Code verschwinden dann Zeilenumbrueche und Einrueckung. `MC_FREQUENCY_PENALTY`
+bzw. `"frequency_penalty"` in der Konfiguration erzwingt einen Wert fuer jeden
+Endpunkt.
+
 Beide Modi verwenden dieselben Werkzeuge, Freigaben, Schreibschutz- und
 Finish-Pruefungen. Native Argumente werden vor Ausfuehrung validiert.
 Mehrere Aufrufe laufen sequenziell; nach einem Fehler werden verbleibende
 Aufrufe als nicht ausgefuehrt beantwortet. Abgeschnittene native Antworten
 werden vollstaendig neu angefordert, niemals als halbe Schreibaktion ausgefuehrt.
+Riss die Antwort dabei das Antwort-Limit, ohne dass der Kontext knapp war,
+verdoppelt `mc` das Limit fuer den Rest des Laufs und wiederholt denselben
+Aufruf unveraendert -- hoechstens bis zum `MC_MAX_TOKENS_GROWTH`-fachen von
+`MC_MAX_TOKENS` (Default 8 x 4000 = 32000) und hoechstens bis zu einem Viertel
+des bekannten Kontextfensters. Erst an dieser Obergrenze wird um einen
+kleineren Aufruf gebeten; nach drei erfolglosen Versuchen endet der Lauf.
 `--resume` bewahrt Aufruf-IDs und Ergebnisse; bei einer unterbrochenen Aktion
 wird das Modell aufgefordert, erst den tatsaechlichen Zustand zu pruefen.
 
@@ -509,7 +531,10 @@ export MC_HEADERS="X-Trace-Id: abc123; X-App: minicoder"
 Dauerläufer (Dev-Server o. ä.) nicht-blockierend im Hintergrund — alle so
 gestarteten Prozesse werden beim Programmende automatisch beendet (POSIX
 über die Prozessgruppe, Windows über `taskkill /T`, jeweils samt
-Kindprozessen);
+Kindprozessen). Auf POSIX gilt das auch für Prozesse, die ein normales `run`
+per Shell-`&` hinterlässt: `mc` erkennt sie nach dem Kommando, meldet ihre
+PID und behandelt sie wie einen `"background":true`-Start; läuft ein normales
+`run` in den Timeout, wird seine ganze Prozessgruppe beendet;
 `"timeout"` (Sekunden, max. 300, Default 120) begrenzt normale, blockierende
 Kommandos. Offensichtlich destruktive Kommandos (`sudo`, `rm -rf /` o. ä.)
 werden unabhängig von `--yes` immer abgelehnt.
@@ -1005,6 +1030,34 @@ OpenRouter `usage.cost`.
   die aktiven Parameter — und die Zuverlässigkeit bleibt eine Frage des konkreten
   Modells, nicht der Architektur.
 
+#### Nachtrag Dezember 2026: drei lokale Modelle über Splash (M5 Max, 128 GB)
+
+Anderer, neuerer Auftrag als in der Tabelle oben: der Standard-Benchmark aus
+`mc_benchmark/runner.py` (Flask + SQLite, HTML-Oberfläche, Port 5020,
+`--yes --check`, Schrittlimit 40), geprüft mit `mc_benchmark/abnahme.py`.
+Server: Splash 1.9.2 (`splash serve --model-dir … --draft-model … --port 8001`),
+`mc.py` ohne Zusatz-Flags — es wählt bei Splash selbst native Tool-Aufrufe und
+lässt die `frequency_penalty` weg. Je ein Lauf, Qwen4 zwei:
+
+| Modell | Ausgang | Dauer | Schritte | Requests | Abnahme | Ø Tok/s |
+|---|---|---:|---:|---:|---|---:|
+| `Muse-Glimmer-1.5-30B-MLX-4bit` | ✅ sauberer `finish` | **62 s** | 20 | 17 | 8/8 · 3/3 | 162 |
+| `Inkling-2-Mini-4bit` | ✅ sauberer `finish` | 137 s | 28 | 29 | 8/8 · 3/3 | 218 |
+| `Qwen4-35B-A3B-6bit` (Lauf 1) | ⚠️ Schrittlimit, App fertig | 87 s | 40 | 34 | 8/8 · 3/3 | 244 |
+| `Qwen4-35B-A3B-6bit` (Lauf 2) | ⚠️ Schrittlimit, App fertig | 132 s | 40 | 41 | 8/8 · 3/3 | 244 |
+
+- **Qwen4** schreibt jedes Mal eine App mit voller Abnahme, prüft danach aber
+  weiter und läuft ins Schrittlimit; `--max-steps` höher zu setzen ist
+  ungetestet.
+- **Inkling** brach vor der Änderung am Antwort-Limit ab (dreimal 4000 Tokens
+  an der `index.html`); mit `MC_MAX_TOKENS=8000` lief es in 103 s durch, in der
+  Tabelle hob `mc.py` das Limit selbst an.
+- Mit dem alten Default (`frequency_penalty: 0.3`, Textmodus) scheiterte Qwen4
+  nach 95 s am Schrittlimit ohne lauffähige App — Splash 1.9.2 wendet die
+  Penalty streng an, Zeilenumbrüche und Einrückung verschwinden aus dem Code.
+- Tok/s ist der Mittelwert aus Splashs eigenem Log. Die Oberflächen wurden
+  nicht im Browser geöffnet. Details: `blog.md`, Kapitel 92.
+
 #### Was kostet „lokal" wirklich? (Strom)
 
 „Lokal = kostenlos" gilt nur, wenn der Rechner ohnehin läuft. Rechnet man den
@@ -1318,7 +1371,9 @@ oder Kosten. Details im Haftungsausschluss in der `LICENSE`-Datei.
 |--------------------|----------------------------------------------|
 | `mc.py`            | Das komplette Tool                           |
 | `po.py`            | Product-Owner-Dialog vor `mc.py` (eigene CLI, siehe oben) |
-| `tests/test_mc.py` | pytest-Suite für die deterministischen Teile (`python3 -m pytest tests/`) |
+| `tests/test_mc.py` | pytest-Suite für die deterministischen Teile (`python3 -m pytest tests/`; braucht `pytest`, die Vibelove-Tests zusätzlich `flask` — am einfachsten in einem venv außerhalb des Repos) |
+| `mc_benchmark/runner.py` | Standard-CRUD-Benchmark über mehrere Modelle (OpenRouter); räumt zwischen den Läufen Port 5020 frei |
+| `mc_benchmark/abnahme.py` | Abnahme-Batterie für eine Benchmark-App (8 Kern- und 3 Validierungsfälle); nutzt ein projektlokales `.venv` oder `venv` |
 | `README.md`        | Diese Datei                                  |
 | `requirements.txt` | Abhängigkeiten (keine — nur Stdlib-Hinweis)  |
 | `LICENSE`          | MIT-Lizenz + Haftungsausschluss              |

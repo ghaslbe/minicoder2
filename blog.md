@@ -7882,6 +7882,260 @@ reisst dieselbe Zuverlaessigkeit dagegen ab. `ornith-1.5:35b` bleibt roh
 schneller (ca. 190 vs. 115 Tok/s bei identischem Setup), neigt aber zu anderen,
 noch nicht abgedeckten Schleifenarten (`edit_file`-Textmismatch).
 
+## 92. Splash 1.9.2 auf dem M5 Max: Qwen4, Muse Glimmer und Inkling im
+CRUD-Benchmark -- und eine `frequency_penalty`, die erst das Update scharf
+geschaltet hat
+
+Ausgangsfrage war nur "hier laeuft Qwen4 auf Splash auf Port 8000, schau mal".
+Es lief dort nicht Splash, sondern oMLX; Splash war zwar installiert (Homebrew,
+`incoai/tap`, Version 1.7.1), aber kein Prozess davon aktiv -- und sein
+Standard-Port 8000 war seit Tagen von oMLX belegt. Daraus wurde ein
+Nachmittag mit einem Update, drei neuen Modellen und sieben Aenderungen an
+`mc.py` und dem Benchmark-Werkzeug.
+
+**Setup:** Mac mit M5 Max und 128 GB. oMLX auf Port 8000, LM Studio auf 1234,
+Splash nach `brew upgrade incoai/tap/splash` in Version 1.9.2 auf Port 8001.
+Ein Splash-Server bedient genau ein Modell, fuer jeden Modellwechsel wird er
+neu gestartet. Alle Modelle lagen schon lokal im LM-Studio-Ordner:
+
+```bash
+splash serve --model mlx-community/Qwen4-35B-A3B-6bit \
+  --model-dir <lm-studio-models>/mlx-community/Qwen4-35B-A3B-6bit \
+  --draft-model ~/splash-176/draft-qwen4 --port 8001
+```
+
+Ohne `--draft-model` verweigert Splash 1.9.2 den Start: mit `--model-dir`
+fragt es den Hub nicht, und der neue Standard-Draft
+`incoai/Qwen4-35B-A3B-DFlash2` lag nicht im Cache. Der lokal vorhandene
+`RadixArk/Qwen4-35B-A3B-Dflash2` wird als frueherer Draft der Familie
+akzeptiert. Der Server meldet danach 1024K Kontext.
+
+### Der erste Lauf scheitert -- und zwar an `mc.py`, nicht am Modell
+
+Standard-Benchmark aus `mc_benchmark/runner.py` (Flask + SQLite, HTML-
+Oberflaeche, Port 5020, `--yes --check`), Default-Textmodus: nach 95 Sekunden
+Schrittlimit, 40 Schritte, keine lauffaehige App. Im Log dasselbe Bild in
+Serie: Datei-Schreibvorgaenge brechen mitten im Inhalt mit `finish_reason=stop`
+ab, davor Zeilen mit haengenden Leerzeichen und Funktionskoepfe ohne Rumpf.
+Das Modell reparierte `db.py` rund 30 Schritte lang stueckweise.
+
+Ein Direkttest ohne `mc.py` grenzte es ein. Derselbe Prompt ("schreibe eine
+vollstaendige db.py"), `max_tokens` 4000, einmal mit und einmal ohne das Feld,
+das `mc.py` bei jedem Request mitschickt:
+
+| Request an Splash 1.9.2 | Ergebnis |
+|---|---|
+| ohne `frequency_penalty` | 178 Zeilen sauberer Code, keine haengenden Leerzeichen |
+| mit `frequency_penalty: 0.3` | 4000 Tokens in **10 Zeilen** -- Zeilenumbrueche und Leerzeichen fehlen (`import ossqlite3recontextmanager...`) |
+
+Splash wendet die Penalty streng nach OpenAI-Formel an: jedes Vorkommen eines
+Tokens senkt dessen Logit weiter. In Code sind die haeufigsten Tokens
+Zeilenumbruch und Einrueckung -- genau die verschwinden. Gegenprobe mit
+demselben Wert, je ein Lauf: oMLX (Qwen4 Uncensored 6bit) lieferte gueltigen
+Code mit einzelnen Tippfehlern in Kommentaren ("gesortet", "Falltim"), LM
+Studio (gemma-4-26b) blieb unauffaellig.
+
+Warum fiel das bisher nicht auf? Der Kommentar in `_chat_once()` haelt es
+fest: die aeltere Splash-Version lehnte das Feld mit HTTP 400 ("logits or
+output transformation") ab, und `mc.py` liess es daraufhin fuer den Rest des
+Laufs weg. 1.9.2 nimmt das Feld an und setzt es um. Die "milde Anti-Wiederholungs-Bremse" war also nur
+dort mild, wo sie ignoriert oder abgelehnt wurde.
+
+### Vier Laeufe: Penalty mal Modus
+
+Die Penalty wurde fuer die Gegenlaeufe zunaechst nur von aussen abgeschaltet
+(`mc.SUPPORTS_FREQUENCY_PENALTY = False` per Wrapper), `mc.py` selbst blieb
+unveraendert. Qwen4-35B-A3B 6bit, jeweils ein Lauf:
+
+| Modus | `frequency_penalty` | Ausgang | Dauer | Schritte | Abnahme |
+|---|---|---|---:|---:|---|
+| Text (Default) | 0.3 (Default) | Schrittlimit, keine App | 95 s | 40 | -- |
+| Native | 0.3 (Default) | Schrittlimit, kein `finish` | 146 s | 40 | 8/8 · 3/3 |
+| Text | aus | sauberer `finish` | 73 s | 34 | 5/8 · 0/3 |
+| Native | aus | sauberer `finish` | 110 s | 39 | 8/8 · 3/3 |
+
+Der Text-Lauf ohne Penalty endete sauber, fiel aber in der Abnahme durch:
+die App registriert ihre Routen mit abschliessendem Schraegstrich, `POST
+/api/persons` leitet mit 308 um. Das Modell hatte selbst nur mit Schraegstrich
+getestet, das Check-Gate liess es durch. Im Textmodus hoerte Qwen4 ausserdem
+zweimal direkt nach dem Action-Block auf, ohne die Inhalte zu liefern --
+dasselbe Bild wie bei `ornith` in Kapitel 89; Qwen3.8 kippte im Textmodus in
+Kapitel 87 auf andere Weise um (`<tool_call>`-Schleife). Native Tool-Aufrufe
+sind fuer diese Modellfamilie der richtige Modus.
+
+### Sieben Aenderungen
+
+1. **`frequency_penalty` ist einstellbar und bleibt bei Splash weg.** Neu:
+   `MC_FREQUENCY_PENALTY` bzw. `"frequency_penalty"` in der Konfig-Datei; `0`
+   laesst das Feld weg. Ohne Angabe gilt weiter 0.3 -- ausser der Endpunkt
+   meldet `owned_by: "splash"` in `/v1/models` (`_is_splash()`, je `BASE_URL`
+   gecacht). Ein ausdruecklich gesetzter Wert gilt immer.
+2. **Auto-Native fuer Splash.** Ohne ausdrueckliches `--tool-mode` schaltet
+   `mc.py` bei einem Splash-Endpunkt auf native Tool-Aufrufe und meldet das
+   beim Start -- dieselbe Regel wie bisher fuer Ollama mit Tool-Capability.
+3. **Hinterlassene Prozesse werden verfolgt.** Real beobachtet:
+   `(.venv/bin/python app.py > server.log 2>&1 &) ; sleep 2.5; curl ...`. Das
+   `&` steht mitten im Kommando, die bestehende Warnung greift nur bei einem
+   `&` am Ende. Der Server lief unverfolgt weiter, der Kill-Schutz lehnte sein
+   Beenden ab ("kill darf nur von mc gestartete Hintergrundprozesse
+   beenden"), und nach "1/1 Hintergrundprozess(e) beendet" lauschte `app.py`
+   weiter auf Port 5020. Jetzt laeuft ein normales `run` auf POSIX in einer
+   eigenen Prozessgruppe; was das Kommando ueberlebt, wird mit PID gemeldet,
+   wie ein `"background":true`-Start behandelt und am Ende beendet. Bei
+   Timeout oder Abbruch wird die ganze Gruppe beendet statt nur der Shell.
+4. **Der Kill-Schutz versteht Umleitungen.** Kam erst im Wiederholungslauf
+   heraus: `kill 77891 2>/dev/null; sleep 1; ...` wurde abgelehnt, obwohl die
+   PID inzwischen verfolgt war -- der Schutz hielt `2`, `>` und `/dev/null`
+   fuer weitere Kill-Ziele. Das Modell verbrachte die restlichen elf
+   Schritte groesstenteils mit Aufraeum-Versuchen und lief ins Schrittlimit.
+5. **Das Antwort-Limit hebt sich selbst an.** Siehe Inkling unten: im nativen
+   Modus laesst sich ein abgeschnittener Tool-Aufruf nicht fortsetzen, drei
+   Laengen-Abbrueche in Folge beenden den Lauf. Reisst eine Antwort das Limit
+   ohne Kontextdruck, wird es jetzt fuer den Rest des Laufs verdoppelt und
+   derselbe Aufruf unveraendert wiederholt -- hoechstens bis zum 8-fachen
+   (`MC_MAX_TOKENS_GROWTH`) und hoechstens bis zu einem Viertel des bekannten
+   Kontextfensters. Ein 32K-Fenster bekommt damit 8192, ein 1M-Fenster bis zu
+   32000 Token pro Antwort. Erst an der Obergrenze kommt wie bisher die Bitte
+   um einen kleineren Aufruf.
+6. **`runner.py` raeumt gezielt auf.** `pkill -f app.py` traf jedes Programm
+   mit `app.py` in der Kommandozeile -- auf diesem Rechner auch ein
+   unbeteiligtes `backend/app.py`. Jetzt wird nur beendet, was auf Port 5020
+   lauscht.
+7. **`abnahme.py` findet auch `venv`.** Ein Qwen4-Lauf nannte sein venv `venv`
+   statt `.venv`; die Abnahme startete die App mit dem System-Python ohne
+   Flask und meldete "Server startet nicht". Von Hand gestartet antwortete
+   dieselbe App mit 200.
+
+Tests: 340 -> 359 gruen, darunter je ein Test fuer den hinterlassenen
+Prozess (wird erfasst, `kill` erlaubt, am Ende beendet), den Gruppen-Kill bei
+Timeout, die Umleitungs-Faelle des Kill-Schutzes und das Anheben des
+Antwort-Limits samt Grenzen.
+
+### Drei Modelle, derselbe Auftrag, Standardaufruf
+
+Mit dem korrigierten Stand, ohne jedes Zusatz-Flag -- `mc.py` waehlt Native
+und laesst die Penalty weg:
+
+```bash
+python3 mc.py --base-url http://127.0.0.1:8001/v1 --model <modell> \
+  --yes --check --verbose "<CRUD-Aufgabe aus runner.py>"
+```
+
+| Modell | Ausgang | Dauer | Schritte | Requests | Abnahme | Ø Tok/s |
+|---|---|---:|---:|---:|---|---:|
+| `Muse-Glimmer-1.5-30B-MLX-4bit` | sauberer `finish` | **62 s** | 20 | 17 | 8/8 · 3/3 | 162 |
+| `Inkling-2-Mini-4bit` | sauberer `finish` | 137 s | 28 | 29 | 8/8 · 3/3 | 218 |
+| `Qwen4-35B-A3B-6bit`, Lauf 1 | Schrittlimit | 87 s | 40 | 34 | 8/8 · 3/3 | 244 |
+| `Qwen4-35B-A3B-6bit`, Lauf 2 | Schrittlimit | 132 s | 40 | 41 | 8/8 · 3/3 | 244 |
+
+Tok/s ist der ungewichtete Mittelwert der `Done`-Zeilen aus Splashs eigenem
+Log (Qwen4: 265 Requests ueber alle Laeufe des Tages, Muse Glimmer 17, Inkling
+31). Nach jedem Lauf war Port 5020 frei.
+
+**Muse Glimmer** war der klare Tagessieger: halb so viele Schritte wie Qwen4,
+kein einziger Umweg. Mit 62 Sekunden und 17 Requests liegt der Lauf in der
+Liga der schnellsten Cloud-Laeufe der Gesamttabelle unten (`laguna-s-2.1`: 57
+s, 13 Requests; `gpt-5.6-terra`: 52 s, 6 Requests) -- lokal und ohne Kosten.
+
+**Inkling** scheiterte im ersten Anlauf, noch vor Aenderung 5: Backend
+geschrieben, dann drei Abbrueche bei exakt 4000 Completion-Tokens an der
+`index.html`, `SystemExit` nach 167 Sekunden und 26 Schritten, kein Frontend.
+Der Einwand dazu war so kurz wie richtig: die Modelle koennen eine Million
+Token Kontext, der Rechner hat 128 GB -- daran soll es nicht scheitern. Tat
+es auch nicht: es war das feste Antwort-Limit von 4000 Token pro Request,
+nicht das Fenster. Gegenprobe mit `MC_MAX_TOKENS=8000`: sauberer `finish` in
+103 Sekunden, 23 Schritte, 8/8 · 3/3. Mit Aenderung 5 und Standardwerten
+(Tabellenzeile oben) hob `mc.py` das Limit im Lauf einmal selbst auf 8000 an.
+
+**Qwen4** schreibt in allen vier nativen Laeufen des Tages eine App, die die
+Abnahme vollstaendig besteht, ist das schnellste der drei -- und findet kein
+Ende: drei von vier Laeufen liefen ins Schrittlimit, nachdem die App laengst
+fertig war. Es prueft weiter, schreibt in einem Lauf noch einen eigenen
+Frontend-Test mit Node, raeumt Prozesse auf. Das Limit von 40 Schritten ist
+fuer dieses Modell knapp; der eine saubere Lauf brauchte 39.
+
+### Ist Qwen damit besser als frueher?
+
+Gegenueber den bisherigen Qwen-Eintraegen: ja, deutlich. In der Gesamttabelle
+unten ist `qwen3.7-flash` der einzige Qwen-Lauf mit demselben Auftrag -- 641
+Sekunden, 8/8 · 1/3, PUT lieferte 500, haengender Server. Qwen3.8-27B ueber
+Splash (Kapitel 79 und 87: Host `.191`, der M1 Max mit 32 GB -- andere
+Hardware und ein anderer Splash-Stand) kam auf 8,4 Tok/s und nach 85 Minuten Generierungszeit zu
+keinem `finish`. Qwen4 liefert hier in anderthalb bis zweieinhalb Minuten
+eine App mit voller Abnahme. Der Hardware-Sprung steckt in diesen Zahlen mit
+drin; die Abnahme-Ergebnisse nicht.
+
+Bestes der drei neuen Modelle war es an diesem Tag aber nicht -- das war
+Muse Glimmer. Alles Einzellaeufe (Qwen4: zwei), die Streuung zwischen zwei
+Qwen4-Laeufen mit identischem Aufruf war mit 87 gegen 132 Sekunden bereits
+gross. Fuer eine belastbare Rangfolge braucht es Wiederholungen wie in
+Kapitel 9.16.
+
+### po.py gegen denselben Server
+
+`po.py --no-run` machte aus "ein kleines Kommandozeilen-Tool, das die Woerter
+in einer Textdatei zaehlt" einen Auftrag mit sieben Optionen, Tests, README
+und `pyproject.toml` -- formal sauber, aber weit ueber den Wunsch hinaus. Mit
+dem Zusatz "nur diese eine Datei, keine Tests, kein Packaging" blieb der
+Auftrag kompakt; der komplette Durchlauf (`--yes --yes-all-steps --check`,
+`MC_TOOL_MODE=native`) endete nach 182 Sekunden und 23 Schritten mit einem
+`wc.py`, das eine Probedatei mit fuenf Woertern korrekt zaehlt.
+
+### Nebenbefunde
+
+- **Startkommandos der beiden anderen Modelle.** Beide Drafts lagen schon
+  lokal, heruntergeladen wurde nichts:
+
+  ```bash
+  splash serve --model lmstudio-community/Muse-Glimmer-1.5-30B-MLX-4bit \
+    --model-dir <lm-studio-models>/lmstudio-community/Muse-Glimmer-1.5-30B-MLX-4bit \
+    --draft-model <lm-studio-models>/meta-models/Muse-Glimmer-1.5-30B-assistant --port 8001
+  splash serve --model mlx-community/Inkling-2-Mini-4bit \
+    --model-dir <lm-studio-models>/mlx-community/Inkling-2-Mini-4bit \
+    --draft-model ~/.cache/huggingface/hub/models--incoai--Inkling-2-Mini-DFlash2/snapshots/<commit> \
+    --port 8001
+  ```
+
+- **Speicher.** Ein Splash-Server haelt genau ein Modell. Solange oMLX
+  zusaetzlich ein Qwen4 geladen hatte (laut `/health` rund 48 GB), waren beim
+  Laden in Splash nur noch 17 % frei; nach dem Entladen in oMLX
+  (`POST /admin/api/models/<id>/unload`) wieder ueber die Haelfte.
+- **oMLX zum Vergleich.** Ein Kurztest gegen oMLX auf Port 8000
+  (`Qwen4-35B-A3B-Uncensored-MLX-6bit`, also eine andere Variante): 62 s
+  Ladezeit, korrekte Antwort, sauberer nativer Tool-Aufruf, 78 bis 126 Tok/s
+  bei sehr kurzen Antworten. Splash kam mit dem Standard-6bit auf rund 210
+  Tok/s bei 600 Tokens. Kein fairer Vergleich -- anderes Modell, andere
+  Antwortlaenge.
+- **Zwei fast gleiche Eintraege in oMLX.** `model_settings.json` fuehrt
+  `...-Uncensored-MLX-6bit` (Temperatur 1.0, MTP aus) und
+  `...-UNCENSORED-MLX-6bit` (Temperatur 0.7, MTP an). Default ist der erste;
+  die Einstellungen des zweiten greifen dort vermutlich nicht.
+- **Splash steckt auch in LM Studio.** Unter
+  `~/.lmstudio/extensions/backends/` liegt Splash als Engine bis Version
+  1.8.0; ein Qwen4-Modell in LM Studio laeuft demnach ueber Splash auf Port
+  1234. Geladen war dort an diesem Tag nur `gemma-4-26b-a4b-it@mxfp4`, und
+  zwar ueber das oMLX-Backend.
+- **Tests liefen nicht ohne Weiteres.** Das Homebrew-Python hat kein
+  `pytest`; die Suite laeuft jetzt aus einem venv ausserhalb des Repos, das
+  zusaetzlich Flask braucht (`tests/test_vibelove_terminal.py`). Von den vier
+  Node-Tests laufen zwei, `test_vibelove_chat.cjs` und
+  `test_vibelove_templates.cjs` brechen ohne das Modul `playwright` ab.
+
+### Was offen bleibt
+
+- **Schrittlimit.** 40 ist fuer Qwen4 zu knapp; ob ein hoeheres Limit die
+  Laeufe sauber enden laesst oder das Modell nur laenger prueft, ist
+  ungetestet.
+- **Check-Gate.** Die 308-App aus dem Text-Lauf wurde als geprueft
+  akzeptiert, weil das Modell nur seinen eigenen Pfad getestet hatte.
+- **Browser.** Geprueft wurde per `abnahme.py` (curl-Faelle). Keine der
+  Oberflaechen wurde im Browser geoeffnet -- nach Kapitel 87 kein Detail.
+- **Penalty anderswo.** Die Tippfehler bei oMLX mit 0.3 sind ein einzelner
+  Lauf. Ob der Default auch dort schadet, ist damit nicht belegt.
+- **Tabellen.** Die Gesamttabelle unten und `mc_benchmark/ERGEBNISSE.md`
+  enthalten weiter nur die 24 Cloud-Laeufe; die drei lokalen Modelle stehen
+  in diesem Kapitel und im README.
+
 ## Gesamttabelle: alle 24 Modelle im CRUD-Benchmark
 
 Alle Läufe der Kapitel 17–28, sortiert nach Ausgang und Lauf-Kosten.
