@@ -38,6 +38,7 @@ def _clean_state(tmp_path, monkeypatch):
     mc.EXPLORED = False
     mc.HAS_CODE = None
     mc._TEMP_OVERRIDE = None
+    mc._MAX_TOKENS_RAISED = 0
     mc.LAST_COMPLETION_TOKENS = 0
     yield
 
@@ -2071,3 +2072,130 @@ def test_chat_stream_repariert_naht_nach_fortsetzung(monkeypatch):
     fehler = mc._attach_fence_contents(action, tail)
     assert fehler == ""
     assert action["content"].strip().endswith("false;}")
+
+
+# ------------- Splash: frequency_penalty, Auto-Native, run-Hinterlassenschaften
+
+def _endpunkt(monkeypatch, url, owned_by=None):
+    """BASE_URL setzen und /v1/models mit dem gewuenschten owned_by faken."""
+    monkeypatch.setattr(mc, "BASE_URL", url)
+    mc._ENDPOINT_OWNERS_CACHE.pop(url, None)
+    routes = {"/v1/models": {"data": [{"id": "m", "owned_by": owned_by}]}} if owned_by else {}
+    monkeypatch.setattr(mc, "build_opener", lambda: _FakeOpener(routes))
+
+
+def test_frequency_penalty_default_bei_normalem_endpunkt(monkeypatch):
+    monkeypatch.setattr(mc, "FREQUENCY_PENALTY", None)
+    _endpunkt(monkeypatch, "http://fp-default:1/v1", "organization_owner")
+    assert mc._frequency_penalty() == mc.DEFAULT_FREQUENCY_PENALTY
+
+
+def test_frequency_penalty_entfaellt_bei_splash(monkeypatch):
+    # Splash wendet den Wert streng an: in laengerem Code verschwinden
+    # Zeilenumbrueche -- das Feld darf dort ohne ausdrueckliche Angabe nicht
+    # gesendet werden.
+    monkeypatch.setattr(mc, "FREQUENCY_PENALTY", None)
+    _endpunkt(monkeypatch, "http://fp-splash:1/v1", "splash")
+    assert mc._is_splash()
+    assert mc._frequency_penalty() == 0.0
+
+
+def test_frequency_penalty_ausdruecklicher_wert_gilt_auch_bei_splash(monkeypatch):
+    monkeypatch.setattr(mc, "FREQUENCY_PENALTY", 0.1)
+    _endpunkt(monkeypatch, "http://fp-explizit:1/v1", "splash")
+    assert mc._frequency_penalty() == 0.1
+
+
+def test_frequency_penalty_unerreichbarer_endpunkt_behaelt_default(monkeypatch):
+    monkeypatch.setattr(mc, "FREQUENCY_PENALTY", None)
+    _endpunkt(monkeypatch, "http://fp-weg:1/v1")      # jede Anfrage wirft OSError
+    assert not mc._is_splash()
+    assert mc._frequency_penalty() == mc.DEFAULT_FREQUENCY_PENALTY
+
+
+@pytest.mark.parametrize("raw,erwartet", [
+    (None, None), ("", None), ("0", 0.0), ("0.15", 0.15), (0.5, 0.5),
+    ("-1", 0.0), ("quatsch", None),
+])
+def test_penalty_setting(raw, erwartet):
+    assert mc._penalty_setting(raw) == erwartet
+
+
+@pytest.mark.parametrize("wert,im_payload", [(0.0, False), (0.3, True)])
+def test_chat_once_sendet_frequency_penalty_nur_wenn_groesser_null(monkeypatch, wert, im_payload):
+    monkeypatch.setattr(mc, "SUPPORTS_FREQUENCY_PENALTY", True)
+    monkeypatch.setattr(mc, "_frequency_penalty", lambda: wert)
+    opener = _FakeStreamOpener(list(_SSE_NUR_CONTENT))
+    monkeypatch.setattr(mc, "build_opener", lambda: opener)
+    mc._chat_once([{"role": "user", "content": "hi"}], "m")
+    assert ("frequency_penalty" in opener.capture[0]) is im_payload
+    if im_payload:
+        assert opener.capture[0]["frequency_penalty"] == wert
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="Prozessgruppen sind POSIX")
+def test_run_verfolgt_per_shell_hinterlassene_prozesse():
+    # Real beobachtet: '(server > log 2>&1 &) ; sleep 2; curl ...' -- das '&'
+    # steht mitten im Kommando, der Prozess lief unverfolgt weiter und blieb
+    # nach Programmende am Port haengen.
+    vorher = list(mc.BG_PROCS)
+    try:
+        ok, msg = mc.do_run({"command": "(sleep 30 > /dev/null 2>&1 &) ; echo fertig"})
+        assert ok and "fertig" in msg
+        neu = [p for p in mc.BG_PROCS if p not in vorher]
+        assert neu, "hinterlassener Prozess wurde nicht erfasst"
+        assert all(f"{p.pid}" in msg for p in neu)
+        assert all(p.poll() is None for p in neu)
+        # Der kill-Schutz erkennt ihn jetzt als eigenen Prozess an ...
+        assert mc._shell_guard(f"kill {neu[0].pid}") == ""
+        # ... und das Aufraeumen am Ende beendet ihn.
+        mc.kill_bg_procs()
+        assert all(p.poll() is not None for p in neu)
+    finally:
+        for p in [p for p in mc.BG_PROCS if p not in vorher]:
+            try:
+                os.kill(p.pid, 9)
+            except OSError:
+                pass
+            mc.BG_PROCS.remove(p)
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="Prozessgruppen sind POSIX")
+def test_run_ohne_hinterlassenschaft_erfasst_nichts():
+    vorher = list(mc.BG_PROCS)
+    ok, msg = mc.do_run({"command": "echo hallo"})
+    assert ok and "hallo" in msg and "HINWEIS" not in msg
+    assert mc.BG_PROCS == vorher
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="Prozessgruppen sind POSIX")
+def test_run_timeout_beendet_die_ganze_prozessgruppe(tmp_path):
+    # Vorher ueberlebten Kindprozesse einen Timeout (nur die Shell wurde
+    # beendet). Der Kindprozess schreibt seine PID, damit der Test ihn prueft.
+    pidfile = tmp_path / "kind.pid"
+    with pytest.raises(mc.subprocess.TimeoutExpired):
+        mc._run_foreground(f"sh -c 'echo $$ > {pidfile}; sleep 30'; true", 1, dict(os.environ))
+    import time as _t
+    _t.sleep(0.3)
+    pid = int(pidfile.read_text().strip())
+    with pytest.raises(OSError):
+        os.kill(pid, 0)
+
+
+def test_kill_schutz_ignoriert_umleitungen():
+    # Real beobachtet: 'kill PID 2>/dev/null; sleep 1; ...' wurde abgelehnt,
+    # obwohl PID ein von mc verfolgter Prozess war -- das Modell verlor danach
+    # mehrere Schritte an Aufraeum-Versuche und lief ins Schrittlimit.
+    eigen = mc._TrackedProcess(os.getpid(), "x")
+    mc.BG_PROCS.append(eigen)
+    pid = os.getpid()
+    try:
+        for cmd in (f"kill {pid}", f"kill {pid} 2>/dev/null; sleep 1",
+                    f"kill -TERM {pid} >/dev/null 2>&1", f"kill {pid} &>/dev/null && echo x",
+                    f"kill -9 {pid} || true"):
+            assert mc._shell_guard(cmd) == "", cmd
+        for cmd in ("kill 1", f"kill {pid} 1", f"kill {pid} 2 >/dev/null",
+                    "kill 2>/dev/null", f"kill {pid} 99999999 2>/dev/null"):
+            assert "ABGELEHNT" in mc._shell_guard(cmd), cmd
+    finally:
+        mc.BG_PROCS.remove(eigen)

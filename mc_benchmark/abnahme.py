@@ -62,11 +62,15 @@ for db in glob.glob(os.path.join(D, "**", "*.db"), recursive=True):
     if ".venv" not in db and not db.endswith(".vom-lauf"):
         shutil.move(db, db + ".vor-abnahme")
 
-py = os.path.join(D, ".venv", "bin", "python")
-if not os.path.exists(py):
-    py = os.path.join(os.path.dirname(entry), ".venv", "bin", "python")
-if not os.path.exists(py):
-    py = "python3"
+# Projektlokales venv suchen: '.venv' ist die Vorgabe, manche Modelle nennen
+# es 'venv' -- ohne den zweiten Namen startete die App mit dem System-Python
+# ohne Flask und wurde faelschlich als "Server startet nicht" gewertet.
+py = "python3"
+for basis in (D, os.path.dirname(entry)):
+    for name in (".venv", "venv"):
+        kandidat = os.path.join(basis, name, "bin", "python")
+        if py == "python3" and os.path.exists(kandidat):
+            py = kandidat
 proc = subprocess.Popen([py, entry], cwd=os.path.dirname(entry),
                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 ok = False

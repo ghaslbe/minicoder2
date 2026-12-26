@@ -133,13 +133,61 @@ def test_native_length_bei_ausgabe_limit_prunt_nicht(native, monkeypatch):
     monkeypatch.setattr(mc, "prune_messages", lambda messages, keep=None: calls.append(keep))
 
     def _fake(*a, **kw):
-        mc.LAST_COMPLETION_TOKENS = 4000  # Ausgabe-Limit exakt erreicht
+        mc.LAST_COMPLETION_TOKENS = mc._max_tokens()  # Ausgabe-Limit exakt erreicht
         return mc.NativeReply(), "length"
 
     monkeypatch.setattr(mc, "_chat_once_retry", _fake)
     with pytest.raises(SystemExit, match="3 Versuchen"):
         mc.native_chat_stream(history(), "m", mc._native_tools())
     assert calls == []
+
+
+def test_native_length_hebt_antwort_limit_an_und_wiederholt_unveraendert(native, monkeypatch):
+    # Real beobachtet (Inkling-2-Mini ueber Splash, 1M Token Kontext): das
+    # Backend war geschrieben, die index.html brauchte mehr als 4000 Token --
+    # drei Laengen-Abbrueche in Folge beendeten den Lauf. Mit 8000 lief
+    # derselbe Auftrag durch. Das Limit wird jetzt selbst angehoben, und der
+    # Aufruf geht OHNE die Bitte um "weniger Inhalt" noch einmal raus.
+    monkeypatch.setattr(mc, "MAX_TOKENS_PER_CALL", 4000)
+    monkeypatch.setattr(mc, "_loaded_ctx_tokens", lambda model: 1048576)
+    good = mc.NativeReply(calls=[call("finish", {"summary": "ok"})])
+    gesendet = []
+
+    def _fake(messages, model, tools=None):
+        gesendet.append((list(messages), mc._max_tokens()))
+        if len(gesendet) == 1:
+            mc.LAST_COMPLETION_TOKENS = 4000
+            return mc.NativeReply(), "length"
+        return good, "tool_calls"
+
+    monkeypatch.setattr(mc, "_chat_once_retry", _fake)
+    verlauf = history()
+    assert mc.native_chat_stream(verlauf, "m", mc._native_tools()) is good
+    assert [limit for _, limit in gesendet] == [4000, 8000]
+    assert gesendet[1][0] == verlauf          # unveraendert, keine Nachbesserungs-Bitte
+    assert mc._max_tokens() == 8000           # bleibt fuer den Rest des Laufs
+
+
+def test_raise_max_tokens_grenzen(native, monkeypatch):
+    monkeypatch.setattr(mc, "MAX_TOKENS_PER_CALL", 4000)
+    monkeypatch.setattr(mc, "MAX_TOKENS_GROWTH", 8)
+    # Grosses Fenster: verdoppeln bis zum 8-fachen, dann Schluss.
+    monkeypatch.setattr(mc, "_loaded_ctx_tokens", lambda model: 1048576)
+    assert [mc._raise_max_tokens("m") for _ in range(4)] == [8000, 16000, 32000, 0]
+    # Kleines Fenster: hoechstens ein Viertel davon, nie unter den Basiswert.
+    mc._MAX_TOKENS_RAISED = 0
+    monkeypatch.setattr(mc, "_loaded_ctx_tokens", lambda model: 24000)
+    assert [mc._raise_max_tokens("m") for _ in range(2)] == [6000, 0]
+    mc._MAX_TOKENS_RAISED = 0
+    monkeypatch.setattr(mc, "_loaded_ctx_tokens", lambda model: 8192)
+    assert mc._raise_max_tokens("m") == 0
+    # Abschaltbar, und ohne Limit gibt es nichts anzuheben.
+    monkeypatch.setattr(mc, "_loaded_ctx_tokens", lambda model: 1048576)
+    monkeypatch.setattr(mc, "MAX_TOKENS_GROWTH", 1)
+    assert mc._raise_max_tokens("m") == 0
+    monkeypatch.setattr(mc, "MAX_TOKENS_GROWTH", 8)
+    monkeypatch.setattr(mc, "MAX_TOKENS_PER_CALL", 0)
+    assert mc._raise_max_tokens("m") == 0
 
 
 @pytest.mark.parametrize("name,args", [

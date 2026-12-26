@@ -39,6 +39,19 @@ MODELS = [
     ("google/gemma-4-26b-a4b-it", "gemma4-26b"),
 ]
 
+def port_frei_machen(port):
+    """Beendet die Prozesse, die auf dem TCP-Port lauschen (lsof; ohne lsof
+    oder ohne Treffer passiert nichts)."""
+    try:
+        out = subprocess.run(["lsof", "-nP", "-t", f"-iTCP:{port}", "-sTCP:LISTEN"],
+                             capture_output=True, text=True, timeout=10).stdout
+    except (OSError, subprocess.SubprocessError):
+        return
+    for pid in out.split():
+        if pid.isdigit():
+            subprocess.run(["kill", pid], capture_output=True)
+
+
 if len(sys.argv) > 1:
     # Modell-IDs als Argumente ueberschreiben die Liste oben:
     #   python3 mc_benchmark/runner.py anbieter/modell [weitere ...]
@@ -67,8 +80,10 @@ for model_id, slug in MODELS:
         except subprocess.TimeoutExpired:
             rc = "TIMEOUT"
     dt = round(time.time() - t0)
-    # Sicherheitsnetz: haengengebliebene Test-Server des Laufs beenden.
-    subprocess.run(["pkill", "-f", "app.py"], capture_output=True)
+    # Sicherheitsnetz: haengengebliebene Test-Server des Laufs beenden --
+    # gezielt, was auf dem Benchmark-Port lauscht. (Frueher 'pkill -f app.py':
+    # das traf jedes fremde Programm mit 'app.py' in der Kommandozeile.)
+    port_frei_machen(5020)
     time.sleep(2)
     summe = ""
     try:

@@ -30,7 +30,8 @@ Env-Variablen:
 
 Konfig-Datei (fuer den Alltag): ~/.mc.json bzw. MC_CONFIG=<pfad> — Schluessel
 base_url, model, api_key, headers, proxy, ca_bundle, check, analyse, fence,
-verbose, max_steps, keep_context, tool_mode, context_length.
+verbose, max_steps, keep_context, tool_mode, context_length, frequency_penalty,
+max_tokens_per_call, max_tokens_growth.
 Rangfolge: CLI-Flag > Env > Konfig > Default.
 """
 
@@ -276,6 +277,42 @@ THINKING_BUDGET = int(_setting("MC_THINKING_BUDGET", "thinking_budget", 0))
 # eine lange Antwort wird nur auf mehrere kuerzere, einzeln zeitlich
 # begrenzte Aufrufe verteilt. 0 = kein Limit (alter Zustand).
 MAX_TOKENS_PER_CALL = int(_setting("MC_MAX_TOKENS", "max_tokens_per_call", 4000))
+# Im nativen Tool-Modus laesst sich eine abgeschnittene Antwort NICHT nahtlos
+# fortsetzen (ein halber Tool-Aufruf ist wertlos) -- eine einzelne Datei, die
+# mehr als MAX_TOKENS_PER_CALL braucht, scheiterte deshalb dreimal in Folge und
+# beendete den Lauf (real beobachtet: Inkling-2-Mini ueber Splash, 1M Token
+# Kontext, schrieb das Backend und brach dann an der index.html ab; mit 8000
+# statt 4000 lief derselbe Auftrag sauber durch). Reisst eine Antwort das
+# Limit OHNE Kontextdruck, wird es deshalb fuer den Rest des Laufs verdoppelt
+# -- hoechstens bis zum MAX_TOKENS_GROWTH-fachen des eingestellten Werts und
+# hoechstens bis zu einem Viertel des bekannten Kontextfensters (ein kleines
+# Fenster bekommt also kein Riesenbudget). 1 schaltet das Anheben ab.
+MAX_TOKENS_GROWTH = int(_setting("MC_MAX_TOKENS_GROWTH", "max_tokens_growth", 8))
+_MAX_TOKENS_RAISED = 0      # angehobenes Limit dieses Laufs; 0 = nicht angehoben
+
+
+def _max_tokens():
+    """Das aktuell gueltige Antwort-Limit pro Aufruf (0 = keins)."""
+    return _MAX_TOKENS_RAISED or MAX_TOKENS_PER_CALL
+
+
+def _raise_max_tokens(model):
+    """Verdoppelt das Antwort-Limit fuer den Rest des Laufs. Gibt das neue
+    Limit zurueck oder 0, wenn die Obergrenze erreicht ist (oder es kein
+    Limit gibt)."""
+    global _MAX_TOKENS_RAISED
+    current = _max_tokens()
+    if MAX_TOKENS_PER_CALL <= 0 or MAX_TOKENS_GROWTH <= 1:
+        return 0
+    ceiling = MAX_TOKENS_PER_CALL * MAX_TOKENS_GROWTH
+    ctx = _loaded_ctx_tokens(model) or CONTEXT_LENGTH
+    if ctx > 0:
+        ceiling = min(ceiling, max(ctx // 4, MAX_TOKENS_PER_CALL))
+    new = min(current * 2, ceiling)
+    if new <= current:
+        return 0
+    _MAX_TOKENS_RAISED = new
+    return new
 
 # Sampling-Temperatur fuer den Request. Standard: NICHT mitschicken (None) --
 # der Endpunkt nutzt dann sein eigenes Default (bei Ollama z.B. das im
@@ -329,6 +366,25 @@ MAX_TOKENS_FIELD = "max_tokens"
 # ersten Auftreten dieses spezifischen Fehlers automatisch erkannt und
 # abgeschaltet (siehe _chat_once) -- kein manuelles Flag noetig.
 SUPPORTS_FREQUENCY_PENALTY = True
+# Staerke der Anti-Wiederholungs-Bremse (siehe _chat_once). None = nicht
+# ausdruecklich gesetzt: dann gilt DEFAULT_FREQUENCY_PENALTY, ausser an
+# Endpunkten, die den Wert nachweislich streng nach OpenAI-Formel anwenden
+# (siehe _frequency_penalty). 0 schaltet das Feld ganz ab.
+DEFAULT_FREQUENCY_PENALTY = 0.3
+
+
+def _penalty_setting(raw):
+    """MC_FREQUENCY_PENALTY / "frequency_penalty" als Zahl >= 0; None, wenn
+    nicht gesetzt oder nicht lesbar (dann greift der Default je Endpunkt)."""
+    if raw is None or raw == "":
+        return None
+    try:
+        return max(float(raw), 0.0)
+    except (TypeError, ValueError):
+        return None
+
+
+FREQUENCY_PENALTY = _penalty_setting(_setting("MC_FREQUENCY_PENALTY", "frequency_penalty", None))
 
 # Modus im interaktiven Terminal: 'dev' (Standard) haengt den vollen
 # Werkzeug-/Aktions-Prompt samt Projekt-Steckbrief an, 'chat' schaltet auf
@@ -798,8 +854,12 @@ def _chat_once(messages, model, tools=None):
         # ist Standard-OpenAI-Feld, wird von inkompatiblen Endpoints
         # (z.B. reines Ollama) einfach ignoriert -- manche neueren
         # Reasoning-Modelle lehnen es dagegen mit HTTP 400 ab (siehe
-        # SUPPORTS_FREQUENCY_PENALTY oben).
-        payload["frequency_penalty"] = 0.3
+        # SUPPORTS_FREQUENCY_PENALTY oben). Die Staerke kommt aus
+        # _frequency_penalty(): an Endpunkten, die den Wert streng anwenden
+        # (Splash), bleibt das Feld weg.
+        penalty = _frequency_penalty()
+        if penalty > 0:
+            payload["frequency_penalty"] = penalty
     if not THINK:
         payload["reasoning_effort"] = "none"
         payload["enable_thinking"] = False
@@ -810,8 +870,8 @@ def _chat_once(messages, model, tools=None):
         payload["provider"] = {"order": PROVIDER_ORDER, "allow_fallbacks": False}
     if SUPPORTS_SESSION_ID:
         payload["session_id"] = SESSION_ID
-    if MAX_TOKENS_PER_CALL > 0:
-        payload[MAX_TOKENS_FIELD] = MAX_TOKENS_PER_CALL
+    if _max_tokens() > 0:
+        payload[MAX_TOKENS_FIELD] = _max_tokens()
     # Einmaliger Temperatur-Ausreisser statt der statischen TEMPERATURE: siehe
     # _bump_temperature_for_escape() -- gesetzt von Schleifen-Erkennungen
     # (Shell-Lese-Schleife, Wiederholungs-Eskalation beim Schreiben), um dem
@@ -1256,6 +1316,50 @@ def _local_engine_headers():
         headers["Authorization"] = f"Bearer {API_KEY}"
     headers.update(extra_headers())
     return headers
+
+
+_ENDPOINT_OWNERS_CACHE = {}
+
+
+def _endpoint_owners():
+    """Die 'owned_by'-Werte aus /v1/models des aktuellen Endpunkts, je
+    BASE_URL gecacht (eine Sonde pro Lauf statt einer pro Request). Leere
+    Menge bei jedem Fehler -- der Aufrufer behaelt dann sein bisheriges
+    Verhalten."""
+    if BASE_URL not in _ENDPOINT_OWNERS_CACHE:
+        eigner = set()
+        try:
+            req = urllib.request.Request(_endpoint_root() + "/v1/models",
+                                         headers=_local_engine_headers(), method="GET")
+            with build_opener().open(req, timeout=4) as resp:
+                obj = json.loads(resp.read().decode("utf-8", "replace"))
+            eigner = {str(m.get("owned_by")) for m in obj.get("data", []) if m.get("owned_by")}
+        except Exception:
+            pass
+        _ENDPOINT_OWNERS_CACHE[BASE_URL] = eigner
+    return _ENDPOINT_OWNERS_CACHE[BASE_URL]
+
+
+def _is_splash():
+    """True, wenn hinter BASE_URL ein Splash-Server steht (owned_by:
+    "splash"). Splash kann natives Tool-Calling fuer alle seine Modell-
+    familien und wendet frequency_penalty streng nach OpenAI-Formel an."""
+    return "splash" in _endpoint_owners()
+
+
+def _frequency_penalty():
+    """Die frequency_penalty fuer den aktuellen Endpunkt; 0 = Feld weglassen.
+    Ein ausdruecklich gesetzter Wert (MC_FREQUENCY_PENALTY / Konfig-Datei)
+    gilt immer. Ohne Angabe: DEFAULT_FREQUENCY_PENALTY, ausser bei Splash.
+    Real gemessen (Splash 1.9.2, Qwen4-35B-A3B): mit 0.3 verschwinden in
+    laengerem Code Zeilenumbrueche und Einrueckung, weil jedes Vorkommen
+    eines Tokens dessen Logit weiter senkt -- 4000 Tokens kamen als 10 Zeilen
+    ohne Umbrueche, Datei-Schreibvorgaenge brachen mitten im Inhalt ab.
+    Aeltere Splash-Versionen lehnten das Feld mit HTTP 400 ab (siehe
+    _chat_once), dort fiel es deshalb von selbst weg."""
+    if FREQUENCY_PENALTY is not None:
+        return FREQUENCY_PENALTY
+    return 0.0 if _is_splash() else DEFAULT_FREQUENCY_PENALTY
 
 
 def _detect_local_engine():
@@ -2048,7 +2152,7 @@ def maybe_prune(messages, model):
         ctx = CONTEXT_LENGTH
     if not ctx:
         return bool(prune_messages(messages))
-    reserve = MAX_TOKENS_PER_CALL if MAX_TOKENS_PER_CALL > 0 else int(ctx * (1 - PRUNE_CTX_FRACTION))
+    reserve = _max_tokens() if MAX_TOKENS_PER_CALL > 0 else int(ctx * (1 - PRUNE_CTX_FRACTION))
     budget = int(max(1, min(ctx * PRUNE_CTX_FRACTION, ctx - reserve)) * CHARS_PER_TOKEN)
     total = _history_chars(messages)
     if total <= budget:
@@ -3786,9 +3890,24 @@ def _shell_guard(command):
             return f"ABGELEHNT: Host-/Systemeingriff mit '{name}' ist nicht erlaubt"
         if name == "kill":
             targets = []
+            skip = False
             for value in tokens[i + 1:]:
                 if value in (";", "&&", "||", "|", "&"):
                     break
+                if skip:                    # Ziel einer Umleitung, kein kill-Ziel
+                    skip = False
+                    continue
+                if re.fullmatch(r"[<>&]*[<>][<>&]*", value):
+                    # Umleitung wie '2>/dev/null' oder '>/dev/null 2>&1' (real
+                    # beobachtet: 'kill PID 2>/dev/null; ...' wurde abgelehnt,
+                    # obwohl PID ein eigener Prozess war). Die Dateideskriptor-
+                    # Ziffer davor gehoert zur Umleitung, wenn sie im Kommando
+                    # direkt am Operator klebt ('2>' -- nicht '2 >').
+                    if (targets and re.fullmatch(r"\d", targets[-1])
+                            and re.search(r"(?<![\w.-])" + targets[-1] + r"[<>]", command)):
+                        targets.pop()
+                    skip = True
+                    continue
                 targets.append(value)
             if targets and targets[0].startswith("-"):
                 targets = targets[1:]
@@ -3841,6 +3960,89 @@ def _run_environment():
                PIP_CACHE_DIR=os.path.join(runtime, "cache", "pip"),
                PIP_REQUIRE_VIRTUALENV="true")
     return env
+
+
+class _TrackedProcess:
+    """Ein Prozess, den ein normaler run per Shell in den Hintergrund
+    geschickt hat (z.B. '(server > log 2>&1 &); sleep 2; curl ...') und der
+    das Kommando ueberlebt. Verhaelt sich fuer BG_PROCS wie ein Popen-Objekt
+    (pid, args, poll), damit der kill-Schutz ihn als eigenen Prozess
+    anerkennt und kill_bg_procs() ihn am Ende beendet."""
+
+    def __init__(self, pid, cmd):
+        self.pid = pid
+        self.args = cmd
+        self.returncode = None
+
+    def poll(self):
+        if self.returncode is None:
+            try:
+                os.kill(self.pid, 0)
+            except PermissionError:
+                pass            # existiert, gehoert nur nicht (mehr) uns
+            except OSError:
+                self.returncode = 0
+        return self.returncode
+
+
+def _group_alive(pgid):
+    try:
+        os.killpg(pgid, 0)
+        return True
+    except PermissionError:
+        return True
+    except OSError:
+        return False
+
+
+def _group_members(pgid):
+    """PIDs der Prozessgruppe pgid (POSIX, ueber ps); leer bei Fehler."""
+    try:
+        out = subprocess.run(["ps", "-A", "-o", "pid=,pgid="], capture_output=True,
+                             text=True, timeout=5).stdout
+    except Exception:
+        return []
+    pids = []
+    for line in out.splitlines():
+        parts = line.split()
+        if len(parts) == 2 and parts[0].isdigit() and parts[1] == str(pgid):
+            pids.append(int(parts[0]))
+    return pids
+
+
+def _run_foreground(cmd, timeout, environment):
+    """Fuehrt ein normales (nicht-background) Kommando aus und gibt
+    (returncode, stdout, stderr, ueberlebende_pids) zurueck. Auf POSIX laeuft
+    es in einer eigenen Prozessgruppe: so laesst sich nach dem Ende erkennen,
+    ob es Prozesse hinterlassen hat, und bei Timeout/Abbruch wird die ganze
+    Gruppe beendet statt nur der Shell. Wirft subprocess.TimeoutExpired."""
+    import signal
+    posix = sys.platform != "win32"
+    kwargs = dict(shell=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                  stdin=subprocess.DEVNULL, cwd=_project_root(), env=environment)
+    if posix:
+        kwargs["start_new_session"] = True
+    proc = subprocess.Popen(cmd, **kwargs)
+    try:
+        out, err = proc.communicate(timeout=timeout)
+    except BaseException:
+        if posix:
+            try:
+                os.killpg(proc.pid, signal.SIGKILL)
+            except OSError:
+                pass
+        proc.kill()
+        try:
+            proc.communicate(timeout=5)
+        except Exception:
+            pass
+        raise
+    survivors = []
+    if posix and _group_alive(proc.pid):
+        time.sleep(0.2)         # gerade endende Prozesse nicht mitzaehlen
+        if _group_alive(proc.pid):
+            survivors = _group_members(proc.pid)
+    return proc.returncode, out, err, survivors
 
 
 def do_run(args):
@@ -3918,14 +4120,25 @@ def do_run(args):
         # stdin geschlossen: ein Kommando, das interaktiv fragt (z.B. npm-Scaffolder
         # bei 'Overwrite?'), bekommt sofort EOF und scheitert mit lesbarer Meldung,
         # statt still bis zum Timeout auf eine Eingabe zu warten.
-        proc = subprocess.run(
-            cmd, shell=True, capture_output=True, text=True, timeout=timeout,
-            stdin=subprocess.DEVNULL, cwd=_project_root(), env=environment
-        )
-        out = proc.stdout + (("\n[stderr]\n" + proc.stderr) if proc.stderr else "")
+        returncode, stdout, stderr, survivors = _run_foreground(cmd, timeout, environment)
+        out = stdout + (("\n[stderr]\n" + stderr) if stderr else "")
         out = out.strip() or "(keine Ausgabe)"
         warn = ""
-        if SHELL_BG.search(cmd):
+        if survivors:
+            # Real beobachtet: '(.venv/bin/python app.py > server.log 2>&1 &) ;
+            # sleep 2; curl ...' -- das '&' steht mitten im Kommando, der
+            # Server lief unverfolgt weiter, der kill-Schutz lehnte sein
+            # Beenden ab, und nach Programmende hielt er den Port belegt.
+            for pid in survivors:
+                BG_PROCS.append(_TrackedProcess(pid, cmd))
+            pids = ", ".join(str(pid) for pid in survivors)
+            warn = (f"\nHINWEIS: Dieses Kommando hat {len(survivors)} Prozess(e) im "
+                    f"Hintergrund hinterlassen (pid={pids}). mc verfolgt sie jetzt wie "
+                    "einen \"background\":true-Start: du darfst sie mit "
+                    f"'{_kill_hint(survivors[0])}' beenden, und am Programmende werden sie "
+                    "automatisch beendet. Nutze fuer Dauerlaeufer kuenftig direkt "
+                    "\"background\":true.")
+        elif SHELL_BG.search(cmd) and sys.platform == "win32":
             warn = ("\nACHTUNG: Dieses Kommando endet auf '&' (Shell-Hintergrundstart) — "
                     "ein so gestarteter Prozess wird von mc NICHT verfolgt und beim "
                     "Programmende NICHT automatisch beendet (verwaist danach). Nutze "
@@ -3940,7 +4153,7 @@ def do_run(args):
             body = summarize_large_fetch(out, CURRENT_MODEL)
         else:
             body = truncate(out)
-        return proc.returncode == 0, f"exit={proc.returncode}\n{body}" + warn
+        return returncode == 0, f"exit={returncode}\n{body}" + warn
     except subprocess.TimeoutExpired:
         return False, (f"FEHLER: Kommando-Timeout ({timeout}s). Moegliche Ursachen: "
                        "(1) es ist ein Dauerlaeufer (Dev-Server) — dann mit "
@@ -4089,9 +4302,10 @@ def _native_actions(reply, tools):
 def native_chat_stream(messages, model, tools):
     # Truncated calls are regenerated from the original history, never continued
     # as plain text. Nothing from an incomplete response reaches the dispatcher.
+    kleiner = False     # beim naechsten Versuch um einen kleineren Aufruf bitten
     for attempt in range(3):
         request_messages = messages
-        if attempt:
+        if attempt and kleiner:
             request_messages = messages + [{"role": "user", "content":
                 "Die Tool-Antwort war unvollstaendig oder hatte ungueltige IDs. "
                 "Es wurde NICHTS daraus ausgefuehrt. Sende einen kleineren, "
@@ -4120,18 +4334,32 @@ def native_chat_stream(messages, model, tools):
         #     eigentliche Problem (eine zu lange Einzelantwort) zu loesen --
         #     dagegen hilft nur die bereits bestehende Bitte um 'weniger
         #     Inhalt' beim naechsten Versuch.
+        kleiner = True
         ctx_knapp = (reason == "length"
-                     and (MAX_TOKENS_PER_CALL <= 0
-                          or LAST_COMPLETION_TOKENS < MAX_TOKENS_PER_CALL))
+                     and (_max_tokens() <= 0
+                          or LAST_COMPLETION_TOKENS < _max_tokens()))
         if ctx_knapp:
             print(f"\n{C.YELLOW}⚠ Kontext fast voll (finish_reason=length) — "
                   f"Notfall-Kuerzung vor dem naechsten Versuch.{C.RESET}")
             prune_messages(messages, keep=1)
             continue
         if reason == "length":
-            print(f"\n{C.YELLOW}⚠ Antwort zu lang (finish_reason=length, "
-                  f"{LAST_COMPLETION_TOKENS} Completion-Token) — kein "
-                  f"Kontext-Engpass, fordere eine kuerzere Antwort an.{C.RESET}")
+            # (b): das Limit selbst war zu knapp. Statt dreimal dieselbe zu
+            # lange Antwort anzufordern, das Limit fuer den Rest des Laufs
+            # anheben und denselben Aufruf unveraendert wiederholen (siehe
+            # MAX_TOKENS_GROWTH). Erst an der Obergrenze wird wie bisher um
+            # einen kleineren Aufruf gebeten.
+            raised = _raise_max_tokens(model)
+            if raised:
+                kleiner = False
+                print(f"\n{C.YELLOW}⚠ Antwort zu lang (finish_reason=length, "
+                      f"{LAST_COMPLETION_TOKENS} Completion-Token) — kein "
+                      f"Kontext-Engpass, Antwort-Limit fuer diesen Lauf auf "
+                      f"{raised} Token angehoben, wiederhole.{C.RESET}")
+            else:
+                print(f"\n{C.YELLOW}⚠ Antwort zu lang (finish_reason=length, "
+                      f"{LAST_COMPLETION_TOKENS} Completion-Token) — kein "
+                      f"Kontext-Engpass, fordere eine kuerzere Antwort an.{C.RESET}")
             continue
         print("\nUnvollstaendige native Antwort; keine Aktion ausgefuehrt.")
     raise SystemExit("Native Tool-Antwort nach 3 Versuchen unvollstaendig. "
@@ -6072,6 +6300,17 @@ def main():
         info(f"Ollama meldet Tool-Calling-Unterstuetzung fuer {args.model} -- "
              f"automatisch auf --tool-mode native umgeschaltet (text mit --tool-mode "
              f"text erzwingbar).")
+    elif "--tool-mode" not in sys.argv and TOOL_MODE == "text" and _is_splash():
+        # Real beobachtet (Qwen3.8 und Qwen4 ueber Splash): im Text-Modus
+        # endet die Antwort oft direkt nach dem action-Block, ohne die
+        # content-Bloecke zu liefern; mit nativen Tool-Aufrufen lief
+        # derselbe Standard-Benchmark sauber durch.
+        TOOL_MODE = "native"
+        info("Splash-Endpunkt erkannt -- automatisch auf --tool-mode native "
+             "umgeschaltet (text mit --tool-mode text erzwingbar).")
+    if FREQUENCY_PENALTY is None and _is_splash():
+        info("Splash-Endpunkt erkannt -- frequency_penalty wird nicht gesendet "
+             "(Splash wendet sie streng an; MC_FREQUENCY_PENALTY erzwingt einen Wert).")
 
     # Ins Zielverzeichnis wechseln, damit mc.py raeumlich getrennt vom Projekt
     # liegen kann. Alles Weitere (Projektueberblick, find, Schreiben, Git) bezieht
