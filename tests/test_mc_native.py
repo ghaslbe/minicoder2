@@ -253,7 +253,10 @@ def test_native_step_limit_closes_pending_calls(native, monkeypatch, tmp_path):
     monkeypatch.setattr(mc, "chat_stream", lambda *a: "handover")
     _, messages, _ = run_replies(monkeypatch, [mc.NativeReply(calls=[
         call("list_dir", {}, "a"), call("write_file", {"path": "bad", "content": "x"}, "b")])])
-    assert not (tmp_path / "bad").exists()
+    # Das Limit zaehlt Antworten: die gebuendelte zweite Aktion laeuft noch,
+    # und kein Werkzeugaufruf bleibt ohne Ergebnis im Verlauf.
+    assert (tmp_path / "bad").exists()
+    assert {m["tool_call_id"] for m in messages if m.get("role") == "tool"} >= {"a", "b"}
     assert messages[-1]["content"] == "handover"
 
 

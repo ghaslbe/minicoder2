@@ -2468,3 +2468,120 @@ def test_check_modus_ohne_browser_verlangt_nichts(monkeypatch, capsys):
         _HTML_SCHREIBEN, _PRUEFEN, _FERTIG, _FERTIG, _FERTIG, _FERTIG], browser=False)
     assert "Browser-Nachfrage" not in capsys.readouterr().out
     assert ergebnis == "fertig"
+
+
+# ------------------------- Grenzen: Ordner und Internet -------------------------
+
+def test_dateiaufzaehlung_ist_kein_pfad():
+    assert mc.expected_files_from_task("db.py/app.py/web.py anpassen, siehe static/app.js") == ["static/app.js"]
+
+
+def test_shell_guard_zeilenumbruch_trennt_kommandos():
+    os.makedirs(".venv/bin")
+    open(".venv/pyvenv.cfg", "w").write("home = x")
+    os.symlink(sys.executable, ".venv/bin/python")
+    assert mc._shell_guard("echo a\n.venv/bin/python -c 'print(1)'") == ""
+    assert mc._shell_guard("echo a # Kommentar\n.venv/bin/python app.py") == ""
+    assert mc._shell_guard("curl -s \\\n  http://127.0.0.1:5021/") == ""
+    assert "pkill" in mc._shell_guard("echo a # b\npkill python")
+
+
+def test_shell_guard_loest_variablen_wie_die_shell_auf(monkeypatch):
+    monkeypatch.setenv("PWD", "/irgendwo/anders")
+    monkeypatch.setenv("TMPDIR", "/var/folders/xy")
+    assert mc._shell_guard("DB=$PWD/check.db python3 app.py") == ""
+    assert mc._shell_guard("cat ${TMPDIR}/x.log") == ""
+    assert "$TMPDIR" in mc._shell_guard("cat /tmp/x.log")
+    assert mc._shell_guard("cat $PWD/../geheim")
+
+
+def test_shell_guard_sperrt_internet_mit_no_net(monkeypatch):
+    fremd = ["curl -s https://example.org/x.js", "git clone https://example.org/a.git",
+             "true && wget http://10.0.0.5/a", "ssh rechner ls"]
+    monkeypatch.setattr(mc, "NET", False)
+    for cmd in fremd:
+        assert "Internet ist gesperrt" in mc._shell_guard(cmd), cmd
+    for cmd in ("curl -s http://127.0.0.1:5021/", "curl http://localhost:3000/a",
+                "curl -d '{\"web\":\"https://example.org\"}' http://127.0.0.1:1/",
+                "echo https://example.org"):
+        assert mc._shell_guard(cmd) == "", cmd
+    monkeypatch.setattr(mc, "NET", True)
+    for cmd in fremd:
+        assert mc._shell_guard(cmd) == "", cmd
+
+
+def test_systemprompt_nennt_die_grenzen(monkeypatch):
+    monkeypatch.setattr(mc, "NET", False)
+    assert "NO internet access" in mc.system_prompt(True)
+    monkeypatch.setattr(mc, "NET", True)
+    prompt = mc.system_prompt(True)
+    assert "NO internet access" not in prompt and "Stay inside the project directory" in prompt
+
+
+def test_paketinstallation_ohne_net_scheitert_verstaendlich(monkeypatch):
+    monkeypatch.setattr(mc, "NET", False)
+    assert mc._run_environment()["PIP_NO_INDEX"] == "1"
+    hinweis = mc._grenzen_hinweis("ERROR: No matching distribution found for flask")
+    assert "--no-net" in hinweis
+    monkeypatch.setattr(mc, "NET", True)
+    assert "PIP_NO_INDEX" not in mc._run_environment()
+
+
+@pytest.mark.skipif(not mc._sandbox_ok(), reason="sandbox-exec nicht verfuegbar")
+def test_sandbox_sperrt_fremde_ordner_und_internet(monkeypatch, tmp_path_factory):
+    monkeypatch.setattr(mc, "NET", False)
+    fremd = tmp_path_factory.mktemp("fremd")
+    (fremd / "geheim.txt").write_text("streng geheim")
+    skript = ("import socket, sys\n"
+              "def versuch(name, f):\n"
+              "    try: f(); print(name, 'OFFEN')\n"
+              "    except OSError as e: print(name, 'ZU', e.errno)\n"
+              f"versuch('lesen', lambda: open({str(fremd / 'geheim.txt')!r}).read())\n"
+              f"versuch('schreiben', lambda: open({str(fremd / 'neu.txt')!r}, 'w'))\n"
+              "versuch('netz', lambda: socket.create_connection(('192.0.2.1', 80), 2))\n"
+              "s = socket.socket(); s.bind(('127.0.0.1', 0)); s.listen()\n"
+              "versuch('lokal', lambda: socket.create_connection(s.getsockname(), 2))\n"
+              "versuch('projekt', lambda: open('hier.txt', 'w'))\n")
+    open("probe.py", "w").write(skript)
+    monkeypatch.setattr(mc, "AUTO_YES", True)
+    ok, msg = mc.do_run({"command": "python3 probe.py"})
+    assert ok, msg
+    assert "lesen ZU 1" in msg and "schreiben ZU 1" in msg and "netz ZU 1" in msg
+    assert "lokal OFFEN" in msg and "projekt OFFEN" in msg
+
+
+def test_heredoc_inhalt_ist_kein_kommando(monkeypatch):
+    cmd = "python3 - <<'PY'\nprint('a', /api/persons, 1)\nPY\ncat /etc/passwd"
+    monkeypatch.setattr(mc, "_sandbox_ok", lambda: True)
+    assert "/etc/passwd" in mc._shell_guard(cmd)            # nach dem Block wird weiter geprueft
+    assert mc._shell_guard(cmd.replace("cat /etc/passwd", "echo ok")) == ""
+    monkeypatch.setattr(mc, "_sandbox_ok", lambda: False)
+    assert mc._shell_guard(cmd.replace("cat /etc/passwd", "echo ok"))
+
+
+def test_gebuendelte_aktionen_zaehlen_als_eine_antwort(monkeypatch, capsys):
+    monkeypatch.setattr(mc, "CHECK", False)
+    monkeypatch.setattr(mc, "GIT_ROLLBACK", False)
+    monkeypatch.setattr(mc, "AUTO_YES", True)
+    monkeypatch.setattr(mc, "MAX_STEPS", 2)
+    lesen = '```action\n{"action":"run","command":"echo %d"}\n```'
+    antworten = iter(["\n".join(lesen % i for i in range(5)),
+                      '```action\n{"action":"finish","summary":"fertig"}\n```'])
+    monkeypatch.setattr(mc, "chat_stream", lambda messages, model: next(antworten))
+    ergebnis = mc.run_task([{"role": "system", "content": "s"}, {"role": "user", "content": "a"}], "m")
+    out = capsys.readouterr().out
+    assert ergebnis == "fertig" and "Schrittlimit" not in out
+    assert out.count("» run") == 5
+
+
+def test_schrittlimit_begrenzt_weiterhin_antworten(monkeypatch, capsys):
+    monkeypatch.setattr(mc, "CHECK", False)
+    monkeypatch.setattr(mc, "GIT_ROLLBACK", False)
+    monkeypatch.setattr(mc, "AUTO_YES", True)
+    monkeypatch.setattr(mc, "MAX_STEPS", 3)
+    zaehler = iter(range(100))
+    monkeypatch.setattr(mc, "chat_stream", lambda messages, model:
+                        '```action\n{"action":"run","command":"echo %d"}\n```' % next(zaehler))
+    mc.run_task([{"role": "system", "content": "s"}, {"role": "user", "content": "a"}], "m")
+    out = capsys.readouterr().out
+    assert out.count("» run") == 3 and "Schrittlimit (3) erreicht" in out

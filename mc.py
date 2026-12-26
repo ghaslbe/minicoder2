@@ -31,13 +31,14 @@ Env-Variablen:
 Konfig-Datei (fuer den Alltag): ~/.mc.json bzw. MC_CONFIG=<pfad> — Schluessel
 base_url, model, api_key, headers, proxy, ca_bundle, check, analyse, fence,
 verbose, max_steps, keep_context, tool_mode, context_length, frequency_penalty,
-max_tokens_per_call, max_tokens_growth, finish_grace_steps.
+max_tokens_per_call, max_tokens_growth, finish_grace_steps, net, sandbox.
 Rangfolge: CLI-Flag > Env > Konfig > Default.
 """
 
 import argparse
 import ast
 import difflib
+import io
 import unicodedata
 import tempfile
 import json
@@ -182,6 +183,10 @@ EXPECTED_FILES = []        # aus der Aufgabe extrahierte Dateipfade (Finish-Chec
 # Hintergrund: Syntax-Validierung findet keine falschen API-Annahmen,
 # Feldnamen-Verwechslungen oder kaputte Dependencies — echte Ausfuehrung schon.
 CHECK = _truthy(_setting("MC_CHECK", "check", False))
+# Internet fuer Kommandos des Modells: an (pip/npm install), --no-net sperrt es.
+NET = _truthy(_setting("MC_NET", "net", True))
+# Projektgrenze und Internet-Sperre vom Betriebssystem durchsetzen lassen (macOS).
+SANDBOX = _truthy(_setting("MC_SANDBOX", "sandbox", True))
 # Analyse-Phase (--analyse): bei Aufgaben an BESTEHENDEM Code arbeitet der
 # Agent zweistufig — erst nur lesen/suchen und einen nummerierten
 # Aenderungsplan ausgeben (plan-Aktion), erst DANACH werden Schreibaktionen
@@ -3911,29 +3916,197 @@ def _declared_venv_python(path, declared_dirs):
     return venv in declared_dirs and not _project_path_error(venv)
 
 
+class _ShellText(io.StringIO):
+    """Eingabe fuer shlex: ein Kommentar endet VOR dem Zeilenumbruch, damit
+    der Umbruch als Kommando-Trenner erhalten bleibt."""
+
+    def readline(self, *args):
+        text, start = self.getvalue(), self.tell()
+        ende = text.find("\n", start)
+        ende = len(text) if ende < 0 else ende
+        self.seek(ende)
+        return text[start:ende]
+
+
+def _shell_trenner(token):
+    return bool(token) and all(c in ";&|()\n" for c in token)
+
+
+def _expand_shell_vars(value):
+    """$NAME/${NAME} so aufloesen, wie es das Kommando sehen wird: im
+    Projektverzeichnis und mit den projektlokalen Ordnern aus
+    _run_environment(). Real beobachtet: '$PWD/check.db' wurde abgelehnt, weil
+    PWD noch auf das Verzeichnis zeigte, aus dem mc gestartet wurde."""
+    root = _project_root()
+    runtime = os.path.join(root, ".mc-runtime")
+    eigene = {"PWD": root, "HOME": os.path.join(runtime, "home"),
+              "XDG_CACHE_HOME": os.path.join(runtime, "cache")}
+    eigene.update({name: os.path.join(runtime, "tmp") for name in ("TMPDIR", "TMP", "TEMP")})
+    value = re.sub(r"\$(?:\{(\w+)\}|(\w+))",
+                   lambda m: eigene.get(m.group(1) or m.group(2), m.group(0)), value)
+    return os.path.expandvars(value)
+
+
+# ---- Grenzen: fremde Ordner immer gesperrt, Internet mit --no-net ----
+NET_HINWEIS = ("Internet ist gesperrt (der Nutzer hat es mit --no-net abgeschaltet). Arbeite "
+               "mit dem, was lokal vorhanden ist (Standardbibliothek, installierte Pakete). "
+               "Geht es ohne wirklich nicht, sag im finish, was fehlt")
+_NET_FEHLER = re.compile(
+    r"Could not resolve host|nodename nor servname|Name or service not known|"
+    r"Temporary failure in name resolution|ENOTFOUND|EAI_AGAIN|ENOTCACHED|"
+    r"No matching distribution found|Failed to establish a new connection|"
+    r"only-if-cached", re.I)
+
+
+def _lokale_adresse(url):
+    try:
+        host = (urlsplit(url).hostname or "").lower()
+    except ValueError:
+        return False
+    return host in ("localhost", "::1", "0.0.0.0") or host.startswith("127.")
+
+
+def _werkzeug_ordner():
+    """Ordner installierter Laufzeiten (node, python, ...), die unter gesperrten
+    Wurzeln liegen duerfen, z.B. ~/.nvm/versions/node/v24/{bin,lib} -- nie das
+    Benutzerverzeichnis selbst."""
+    root = _project_root()
+    programme = [shutil.which(n) for n in ("node", "python3", "python", "git", "go", "cargo",
+                                           "rustc", "java", "php", "ruby", "bun", "deno", "uv")]
+    programme.append(sys.executable)
+    programme += [os.path.join(root, v, "bin", "python") for v in (".venv", "venv")]
+    # Alles im Suchpfad muss startbar bleiben, sonst bricht die Shell mit
+    # "Operation not permitted" ab, statt das Programm auszufuehren.
+    heim = os.path.realpath(os.path.expanduser("~"))
+    out = {d for d in map(os.path.realpath, filter(os.path.isabs, os.environ.get("PATH", "").split(os.pathsep)))
+           if os.path.isdir(d) and d != "/" and not (heim + "/").startswith(d + "/")}
+    for prog in programme:
+        if not prog or not os.path.exists(prog):
+            continue
+        for datei in (os.path.abspath(prog), os.path.realpath(prog)):
+            ordner = os.path.dirname(datei)
+            if os.path.basename(ordner) != "bin":
+                out.add(datei)
+                continue
+            out.add(ordner)
+            out.update(os.path.join(os.path.dirname(ordner), n)
+                       for n in ("lib", "libexec", "include"))
+    return sorted(out)
+
+
+def _sandbox_profile(root, extra_read=()):
+    """Regeln fuer sandbox-exec (macOS): schreiben nur im Projekt, fremde
+    Benutzer-, Volume- und Temp-Ordner nicht lesen, ohne NET nur localhost."""
+    root = os.path.realpath(root)
+
+    def q(pfad):
+        return '"' + pfad.replace("\\", "\\\\").replace('"', '\\"') + '"'
+    lesen = " ".join(f"(subpath {q(p)})" for p in [*_werkzeug_ordner(), *extra_read])
+    regeln = ["(version 1)", "(allow default)",
+              '(deny file-read-data (subpath "/Users") (subpath "/Volumes") '
+              '(subpath "/private/tmp") (subpath "/private/var/folders"))',
+              '(deny file-write* (subpath "/"))',
+              f"(allow file-read-data {lesen})",
+              f'(allow file-read-data file-write* (subpath {q(root)}) (subpath "/dev"))',
+              # Zwischenspeicher der Xcode-Werkzeuge (git, clang).
+              '(allow file-read-data file-write* (regex #"^/private/var/folders/[^/]+/[^/]+/T/xcrun_db"))',
+              # 'open'/'osascript' starten Programme ausserhalb dieser Regeln.
+              '(deny process-exec (literal "/usr/bin/open") (literal "/usr/bin/osascript"))']
+    if not NET:
+        regeln += ["(deny network-outbound)",
+                   f'(allow network-outbound (remote ip "localhost:*") (subpath {q(root)}))']
+    return "\n".join(regeln)
+
+
+_SANDBOX_GEHT = None
+
+
+def _sandbox_ok():
+    """Kann das Betriebssystem die Regeln durchsetzen? (macOS; einmal geprueft)"""
+    global _SANDBOX_GEHT
+    if not SANDBOX or sys.platform != "darwin":
+        return False
+    if _SANDBOX_GEHT is None:
+        try:
+            _SANDBOX_GEHT = subprocess.run(
+                ["/usr/bin/sandbox-exec", "-p", "(version 1)(allow default)", "/usr/bin/true"],
+                capture_output=True, timeout=10).returncode == 0
+        except (OSError, subprocess.SubprocessError):
+            _SANDBOX_GEHT = False
+    return _SANDBOX_GEHT
+
+
+def _popen_shell(cmd, **kwargs):
+    """Popen fuer ein Shell-Kommando, wenn moeglich in der Sandbox. .args bleibt
+    das Kommando selbst (fuer Anzeige und Prozessliste)."""
+    if not _sandbox_ok():
+        return subprocess.Popen(cmd, shell=True, **kwargs)
+    proc = subprocess.Popen(["/usr/bin/sandbox-exec", "-p", _sandbox_profile(_project_root()),
+                             "/bin/sh", "-c", cmd], **kwargs)
+    proc.args = cmd
+    return proc
+
+
+def _grenzen_hinweis(out):
+    """Erklaert dem Modell einen Fehlschlag an den Grenzen, statt es raten zu lassen."""
+    if not NET and _NET_FEHLER.search(out):
+        return "\nHINWEIS: " + NET_HINWEIS + "."
+    if _sandbox_ok() and "Operation not permitted" in out:
+        return ("\nHINWEIS: Kommandos duerfen nur im Projektordner lesen und schreiben; "
+                'Wegwerf-Dateien gehoeren nach "$TMPDIR".')
+    return ""
+
+
+_HEREDOC_RE = re.compile(
+    r"^(?P<kopf>[^\n]*<<-?[ \t]*(?P<q>['\"])(?P<ende>\w+)(?P=q)[^\n]*\n).*?^[ \t]*(?P=ende)[ \t]*$",
+    re.S | re.M)
+
+
+def _ohne_heredoc_text(command):
+    """Der Inhalt eines <<'ENDE'-Blocks ist Eingabe, kein Shell-Kommando (real
+    beobachtet: '/api/persons,' in einem Python-Kommentar galt als fremder
+    Pfad). Nur uebergehen, wenn das Betriebssystem die Grenzen durchsetzt."""
+    return _HEREDOC_RE.sub(lambda m: m.group("kopf"), command) if _sandbox_ok() else command
+
+
 def _shell_guard(command):
     """Best-effort checks for visible hazards, NOT a shell security boundary."""
     if not isinstance(command, str) or not command.strip():
         return "ABGELEHNT: leeres oder ungueltiges Kommando"
     try:
-        lexer = shlex.shlex(command, posix=True, punctuation_chars=True)
+        # Ein Zeilenumbruch beginnt ein neues Kommando wie ';' (real beobachtet:
+        # '.venv/bin/python' am Anfang der zweiten Zeile galt als Argument der
+        # ersten und wurde als Pfad ausserhalb des Projekts abgelehnt).
+        lexer = shlex.shlex(_ShellText(_ohne_heredoc_text(command).replace("\\\n", " ")), posix=True,
+                            punctuation_chars="();<>|&\n")
+        lexer.whitespace = " \t\r"
         lexer.whitespace_split = True
         tokens = list(lexer)
     except ValueError:
         return "ABGELEHNT: Shell-Kommando mit unvollstaendigen Anfuehrungszeichen"
     executable = True
+    abruf = False       # laeuft gerade ein Kommando, das Adressen abruft?
     for i, token in enumerate(tokens):
-        if token in (";", "&&", "||", "|", "&", "(", ")"):
+        if _shell_trenner(token):
             executable = True
+            abruf = False
             continue
         name = os.path.basename(token).lower()
         if name in HOST_COMMANDS:
-            return f"ABGELEHNT: Host-/Systemeingriff mit '{name}' ist nicht erlaubt"
+            weg = ""
+            if name in ("pkill", "killall"):
+                eigene = ", ".join(sorted(_own_pids(), key=int)) or "keine"
+                weg = f"; beende eigene Prozesse mit kill <pid> (deine laufenden: {eigene})"
+            return f"ABGELEHNT: Host-/Systemeingriff mit '{name}' ist nicht erlaubt{weg}"
+        if executable and not NET:
+            if name in ("ssh", "scp", "sftp", "ftp", "telnet"):
+                return f"ABGELEHNT: {NET_HINWEIS}."
+            abruf = abruf or name in ("curl", "wget", "git")
         if name == "kill":
             targets = []
             skip = False
             for value in tokens[i + 1:]:
-                if value in (";", "&&", "||", "|", "&"):
+                if _shell_trenner(value):
                     break
                 if skip:                    # Ziel einer Umleitung, kein kill-Ziel
                     skip = False
@@ -3960,8 +4133,10 @@ def _shell_guard(command):
         if token == "-g" and any(os.path.basename(t) in ("npm", "pnpm", "yarn") for t in tokens[:i]):
             return "ABGELEHNT: globale Paketinstallation"
         value = token.split("=", 1)[-1] if "=" in token else token
-        value = os.path.expanduser(os.path.expandvars(value))
+        value = os.path.expanduser(_expand_shell_vars(value))
         if value.startswith(("http://", "https://")):
+            if abruf and not NET and "=" not in token.split("://")[0] and not _lokale_adresse(value):
+                return f"ABGELEHNT: {value[:80]} ist keine lokale Adresse. {NET_HINWEIS}."
             executable = False
             continue
         if re.search(r"(^|[/\\\s'\"])\.\.([/\\]|$)", value):
@@ -3974,6 +4149,8 @@ def _shell_guard(command):
             if path_like and not runtime_executable and not (executable and _local_venv_python(value)):
                 error = _project_path_error(value)
                 if error:
+                    if value.startswith(("/tmp/", "/private/tmp/", "/var/tmp/")):
+                        error += ' -- fuer Wegwerf-Dateien nutze "$TMPDIR/<name>" (liegt im Projekt unter .mc-runtime/tmp)'
                     return error
         if "=" not in token and token not in ("env", "command", "exec"):
             executable = False
@@ -3999,7 +4176,17 @@ def _run_environment():
                TEMP=os.path.join(runtime, "tmp"), XDG_CACHE_HOME=os.path.join(runtime, "cache"),
                npm_config_cache=os.path.join(runtime, "cache", "npm"),
                PIP_CACHE_DIR=os.path.join(runtime, "cache", "pip"),
-               PIP_REQUIRE_VIRTUALENV="true")
+               PIP_REQUIRE_VIRTUALENV="true", PIP_DISABLE_PIP_VERSION_CHECK="1")
+    if not NET:
+        # Paketmanager sofort und verstaendlich scheitern lassen statt nach
+        # minutenlangen Wiederholungen; bereits Installiertes gilt weiterhin.
+        env.update(PIP_NO_INDEX="1", npm_config_offline="true", UV_OFFLINE="1")
+        if not _sandbox_ok():
+            # Ohne Betriebssystem-Sperre (Linux/Windows): gaengige Werkzeuge
+            # auf einen toten Proxy lenken, localhost ausgenommen.
+            for name in ("http_proxy", "https_proxy", "all_proxy"):
+                env[name] = env[name.upper()] = "http://127.0.0.1:9"
+            env["no_proxy"] = env["NO_PROXY"] = "localhost,127.0.0.1,::1,0.0.0.0"
     return env
 
 
@@ -4093,11 +4280,11 @@ def _run_foreground(cmd, timeout, environment):
     Gruppe beendet statt nur der Shell. Wirft subprocess.TimeoutExpired."""
     import signal
     posix = sys.platform != "win32"
-    kwargs = dict(shell=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+    kwargs = dict(stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
                   stdin=subprocess.DEVNULL, cwd=_project_root(), env=environment)
     if posix:
         kwargs["start_new_session"] = True
-    proc = subprocess.Popen(cmd, **kwargs)
+    proc = _popen_shell(cmd, **kwargs)
     try:
         out, err = proc.communicate(timeout=timeout)
     except BaseException:
@@ -4151,7 +4338,7 @@ def do_run(args):
         import tempfile
         logf = tempfile.NamedTemporaryFile(prefix="mc_bg_", suffix=".log", dir=environment["TMPDIR"],
                                            delete=False, mode="w")
-        kwargs = dict(shell=True, stdout=logf, stderr=subprocess.STDOUT,
+        kwargs = dict(stdout=logf, stderr=subprocess.STDOUT,
                       stdin=subprocess.DEVNULL, cwd=_project_root(), env=environment)
         if sys.platform == "win32":
             # start_new_session ist POSIX-only; unter Windows braucht der
@@ -4160,7 +4347,7 @@ def do_run(args):
         else:
             kwargs["start_new_session"] = True
         try:
-            proc = subprocess.Popen(cmd, **kwargs)
+            proc = _popen_shell(cmd, **kwargs)
         except Exception as e:
             return False, f"FEHLER beim Start: {e}"
         finally:
@@ -4175,11 +4362,17 @@ def do_run(args):
         if proc.poll() is not None:
             return False, (f"Prozess hat sich sofort beendet (exit={proc.returncode}). "
                            f"Ausgabe:\n{truncate(head or '(keine)')}"
-                           + _addr_in_use_hint(head))
+                           + _addr_in_use_hint(head) + _grenzen_hinweis(head))
         msg = (f"laeuft im Hintergrund (pid={proc.pid}). Erste Ausgabe:\n"
                f"{truncate(head or '(noch keine)')}\n"
                "Pruefe den Dienst jetzt mit einem normalen run (z.B. curl). "
                "Hintergrundprozesse werden am Ende automatisch beendet.")
+        if UI_DIRTY and _find_browser():
+            # Real beobachtet: ein Modell suchte Playwright und baute einen
+            # eigenen DOM-Test, obwohl browser_check bereitstand.
+            msg += ("\nDu hast Oberflaechen-Dateien geaendert: die Seite pruefst du mit der "
+                    "Aktion browser_check (url), ein Browser ist vorhanden -- nichts "
+                    "dafuer installieren.")
         # Doppelstart-Schutzhinweis: laufende Geschwister-Prozesse benennen —
         # sonst startet das Modell denselben Dienst mehrfach, der Port ist
         # belegt, und es "loest" das per Port-Wechsel (siehe ADDR_IN_USE).
@@ -4220,6 +4413,8 @@ def do_run(args):
                     "fuer Dauerlaeufer stattdessen \"background\":true.")
         warn += _addr_in_use_hint(out)
         warn += _shell_read_hint(cmd)
+        if returncode:
+            warn += _grenzen_hinweis(out)
         if len(out) > MAX_OUTPUT_CHARS and FETCH_URL_RE.search(cmd):
             # Grosser curl/wget-Abruf (z.B. eine ganze Webseite): statt blind
             # auf MAX_OUTPUT_CHARS zu kuerzen (haengt bei HTML oft nur im
@@ -4509,7 +4704,10 @@ def _browser_probe(browser, url, foto):
         [browser, "--headless=new", "--disable-gpu", "--no-first-run",
          "--no-default-browser-check", "--disable-extensions", "--hide-scrollbars",
          f"--user-data-dir={profil}", "--remote-debugging-port=0",
-         "--window-size=1280,900", "about:blank"],
+         "--window-size=1280,900",
+         *([] if NET else ["--host-resolver-rules=MAP * ~NOTFOUND , "
+                           "EXCLUDE localhost , EXCLUDE 127.0.0.1 , EXCLUDE [::1]"]),
+         "about:blank"],
         stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     cdp = None
     try:
@@ -5111,7 +5309,23 @@ I'll look at the backend first.
 ```"""
 
 
+FOLDER_RULE = ("\n\nBOUNDARIES: Stay inside the project directory; do not read or write other "
+               "folders (scratch files go to \"$TMPDIR\"). ")
+NET_RULE = ("Use the internet only when the task asks for it or to install a dependency the "
+            "task really needs; never send project data anywhere.")
+NO_NET_RULE = ("There is NO internet access: only "
+               "localhost is reachable, so do not download packages or load anything from a CDN. "
+               "Use what is installed plus the standard library; if something is truly "
+               "impossible without internet, say so in finish.")
+
+
 def system_prompt(fence, analyse=False):
+    """Systemprompt samt Grenzen: das Modell weiss von Anfang an, was es darf,
+    statt es durch Fehlschlaege herauszufinden."""
+    return _system_prompt_base(fence, analyse) + FOLDER_RULE + (NET_RULE if NET else NO_NET_RULE)
+
+
+def _system_prompt_base(fence, analyse=False):
     """Baut den System-Prompt fuer den gewaehlten Modus zusammen. In der
     Analyse-Phase (analyse=True) enthaelt das Protokoll BEWUSST keine
     Schreibaktionen: was nicht im Protokoll steht, kann ein kleines Modell
@@ -5221,6 +5435,11 @@ def expected_files_from_task(task):
         # URLs ausschliessen: Match beginnt hinter '://' bzw. 'www.'
         pre = task[max(0, m.start() - 4):m.start()]
         if "//" in pre or pre.endswith(":") or p.lower().startswith("www."):
+            continue
+        # Aufzaehlung statt Pfad: 'db.py/app.py/web.py' nennt drei Dateien (real
+        # beobachtet: das finish wurde zweimal abgelehnt, bis das Modell drei
+        # vorhandene Dateien unveraendert neu schrieb).
+        if any(os.path.splitext(teil)[1].lower() in SRC_EXTS for teil in p.split("/")[:-1]):
             continue
         if os.path.splitext(p)[1].lower() in SRC_EXTS and p not in out:
             out.append(p)
@@ -5880,7 +6099,8 @@ def _run_task(messages, model):
                            # False, s. _append_obs-Aufrufe ohne pending_ok=True)
     step_limit = MAX_STEPS  # waechst nur durch Abschluss-Nachfragen (FINISH_GRACE_STEPS)
     step = 0
-    while step < step_limit:
+    gebuendelt = 0          # Folgeaktionen derselben Antwort, zaehlen nicht zum Limit
+    while step < step_limit or (pending_actions and pending_ok):
         step += 1
         _save_transcript(messages)
         if pending_actions and pending_ok:
@@ -5897,6 +6117,11 @@ def _run_task(messages, model):
             # SEQUENZIELL ausfuehren, Abbruch beim ersten Fehler (dann
             # bleibt pending_ok False und die Warteschlange wird unten
             # verworfen, s. naechster Kommentar).
+            # Das Limit soll Schleifen fangen und zaehlt deshalb Antworten, nicht
+            # Aktionen (real beobachtet: 53 Antworten verbrauchten 83 Schritte,
+            # der Lauf endete ohne finish -- Buendeln wurde bestraft).
+            gebuendelt += 1
+            step_limit += 1
             action, raw = pending_actions.pop(0)
             war_unvollstaendig = False
             print(f"\n{C.BLUE}── Schritt {step} (weitere Aktion aus "
@@ -6578,8 +6803,8 @@ def _run_task(messages, model):
         pending_ok = True  # ERFOLGREICH -- ggf. wartende Bloecke derselben
                            # Antwort sind jetzt dran (s. Schleifenkopf oben)
 
-    zugabe = (f" + {step_limit - MAX_STEPS} fuer Abschluss-Nachfragen"
-              if step_limit > MAX_STEPS else "")
+    nachfragen = step_limit - MAX_STEPS - gebuendelt
+    zugabe = f" + {nachfragen} fuer Abschluss-Nachfragen" if nachfragen > 0 else ""
     print(f"{C.RED}Schrittlimit ({MAX_STEPS}{zugabe}) erreicht.{C.RESET}")
     _cancel_pending_tools(messages)
     # Erzwungene Uebergabe statt Abbruch mitten in einer Aktion: ein letzter
@@ -6692,7 +6917,7 @@ def _apply_setting(key, wert):
 
 
 def main():
-    global AUTO_YES, BASE_URL, PROXY, CA_BUNDLE, INSECURE, VERBOSE, MAX_STEPS, VALIDATE, GIT_ROLLBACK, KEEP_CONTEXT, PRUNE, FENCE, CHECK, ANALYSE, RESUME, MODE, THINK, TEMPERATURE
+    global AUTO_YES, BASE_URL, PROXY, CA_BUNDLE, INSECURE, VERBOSE, MAX_STEPS, VALIDATE, GIT_ROLLBACK, KEEP_CONTEXT, PRUNE, FENCE, CHECK, NET, ANALYSE, RESUME, MODE, THINK, TEMPERATURE
     global TOOL_MODE, CONTEXT_LENGTH, PROJECT_ROOT
     ap = argparse.ArgumentParser(description="Mini Coding Tool (Ollama / OpenAI-kompatibel)")
     ap.add_argument("task", nargs="*", help="Aufgabe / Prompt (optional; sonst interaktiv)")
@@ -6765,6 +6990,9 @@ def main():
                          "Modell seine Arbeit per run real ausgefuehrt/geprueft hat "
                          "(Dependencies, Build, Dienst starten + curl-Tests). "
                          "Tipp: --max-steps erhoehen, jede Fix-Runde kostet Schritte")
+    ap.add_argument("--net", action=argparse.BooleanOptionalAction, default=NET,
+                    help="Kommandos des Modells duerfen ins Internet (z.B. pip/npm install). "
+                         "Mit --no-net sind nur lokale Adressen erreichbar.")
     ap.add_argument("--yes", action="store_true", help="Alle Aktionen ohne Rueckfrage ausfuehren")
     args = ap.parse_args()
     if args.tool_mode not in ("text", "native"):
@@ -6777,6 +7005,7 @@ def main():
     MAX_STEPS = args.max_steps
     VALIDATE = not args.no_validate
     CHECK = CHECK or args.check
+    NET = args.net
     ANALYSE = ANALYSE or args.analyse
     RESUME = args.resume
     KEEP_CONTEXT = args.keep_context
@@ -6867,7 +7096,9 @@ def main():
     if CHECK:
         info("Check-Modus aktiv: finish erst nach echter Ausfuehrung (run mit exit=0).")
     info(f"Arbeitsverzeichnis: {os.getcwd()}")
-    info("Projektgrenze aktiv; Shell-Schutz ist best effort, keine Betriebssystem-Sandbox.")
+    info("Projektgrenze aktiv; " + ("vom Betriebssystem durchgesetzt (sandbox-exec)." if _sandbox_ok()
+                                    else "Shell-Schutz ist best effort, keine Betriebssystem-Sandbox."))
+    info("Internet fuer Kommandos: " + ("erlaubt (--no-net sperrt es)." if NET else "gesperrt (--no-net)."))
     cwd_warnung = _suspicious_cwd_warning()
     if cwd_warnung:
         print(f"{C.RED}{cwd_warnung}{C.RESET}")

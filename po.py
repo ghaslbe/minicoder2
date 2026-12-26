@@ -451,18 +451,30 @@ def evaluate(acceptance, project_context, build_output, base_url, model, api_key
             "feedback": feedback, "raw": reply}
 
 
-def gather_project_context(project_dir, max_files=60):
+NOTES_MAX_CHARS = 8000
+
+
+def _notes_excerpt(text, limit=NOTES_MAX_CHARS):
+    """Notizen ganz; sind sie zu lang, Anfang UND Ende (Neues steht unten)."""
+    if len(text) <= limit:
+        return text
+    return text[:limit * 5 // 8] + "\n[... gekuerzt ...]\n" + text[-(limit * 3 // 8):]
+
+
+def gather_project_context(project_dir, max_files=200):
     """Kurzer Kontext-Text ueber ein Projektverzeichnis fuer refine() --
     damit Vorschaege am Bestehenden ansetzen statt generisch/losgeloest zu
     sein (dieselbe Absicht wie mc.py's eigene task_hints()). Genutzt sowohl
     von vibelove (ueber die aktive Projekt-Instanz) als auch von der
     eigenstaendigen Kommandozeile weiter unten."""
-    parts = [f"Projektverzeichnis: {os.path.abspath(project_dir)}"]
+    parts = [f"Projektverzeichnis: {os.path.basename(os.path.abspath(project_dir))} "
+             "(Arbeitsverzeichnis des Coding-Agenten -- Pfade in Auftraegen immer "
+             "relativ dazu nennen)"]
     notes_path = os.path.join(project_dir, 'MC-NOTIZEN.md')
     if os.path.isfile(notes_path):
         try:
             with open(notes_path, 'r', encoding='utf-8', errors='replace') as f:
-                parts.append("Projekt-Notizen:\n" + f.read()[:1500])
+                parts.append("Projekt-Notizen:\n" + _notes_excerpt(f.read()))
         except OSError:
             pass
     files = []
@@ -570,6 +582,8 @@ def _run_mc(instruction, args, extra_mc_flags=()):
            "--base-url", args.base_url, "--model", args.model]
     if args.check:
         cmd.append("--check")
+    if getattr(args, "net", None) is not None:      # sonst gilt mc.py's eigene Einstellung
+        cmd.append("--net" if args.net else "--no-net")
     for flag in extra_mc_flags:
         cmd.append(flag)
     if args.yes:
@@ -606,7 +620,7 @@ def run_plan_chained(steps, args):
             print(f"\n=== Schritt {step['num']}/{len(steps)}: bereits erledigt, ueberspringe ===", flush=True)
             continue
 
-        print(f"\n=== Schritt {step['num']}/{len(steps)} von {len(steps)} ===", flush=True)
+        print(f"\n=== Schritt {step['num']} von {len(steps)} ===", flush=True)
         print(step["instruction"][:300] + ("..." if len(step["instruction"]) > 300 else ""), flush=True)
 
         per_step_instruction = (
@@ -665,6 +679,8 @@ def _main():
                      help="mc.py NICHT automatisch starten -- nur die fertige Aufgabe/den Plan ausgeben")
     ap.add_argument("--check", action="store_true", help="an mc.py durchgereicht (--check)")
     ap.add_argument("--plan", action="store_true", help="an mc.py durchgereicht (--plan, nur bei Einzel-Auftraegen)")
+    ap.add_argument("--net", action=argparse.BooleanOptionalAction, default=None,
+                     help="an mc.py durchgereicht (--no-net sperrt das Internet fuer Kommandos)")
     ap.add_argument("--yes", action="store_true", help="an mc.py durchgereicht (--yes)")
     ap.add_argument("--yes-all-steps", action="store_true",
                      help="bei einem mehrteiligen Plan NICHT nach jedem Schritt anhalten")
@@ -745,6 +761,11 @@ def _main():
         print("\n(--no-run aktiv, mc.py wird nicht gestartet.)")
         return
 
+    # Die Kriterien gehoeren zum Auftrag: ohne sie kennt der Coding-Agent nicht,
+    # woran sein Ergebnis gemessen wird.
+    if decision.get("acceptance"):
+        instruction += ("\n\nAbnahmekriterien (vor dem finish einzeln pruefen):\n"
+                        + decision["acceptance"])
     extra = ["--plan"] if args.plan else []
     _run_mc(instruction, args, extra_mc_flags=extra)
 
