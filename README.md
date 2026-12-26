@@ -181,6 +181,56 @@ python3 mc.py --list-models                      # Modelle des Servers auflisten
 python3 mc.py --yes "..."                        # ohne Rückfragen (Vorsicht!)
 ```
 
+### `mc.py` oder `po.py` — was starte ich?
+
+Für den Chat startest du **`mc.py`**. **`po.py`** ist eine Vorstufe dazu: Es
+macht aus einem knappen Wunsch einen ausformulierten Auftrag und ruft `mc.py`
+danach selbst auf.
+
+| Situation | Start |
+|---|---|
+| Neues Projekt, du hast nur einen Satz im Kopf | `python3 po.py` |
+| Du weißt genau, was gebaut werden soll | `python3 mc.py "…"` |
+| An einem Projekt weiterarbeiten, hin und her | `python3 mc.py` (interaktiv) |
+| Lieber im Browser, mit Live-Vorschau | `python3 vibelove/server.py` |
+
+**`mc.py` interaktiv.** Ohne Aufgabe gestartet bleibt `mc.py` offen. Es meldet
+Modell, Arbeitsverzeichnis und aktive Schutzmechanismen und wartet dann am
+Prompt `du [dev]>` auf den ersten Auftrag:
+
+![mc.py startet im Chat-Modus und nimmt den ersten Auftrag entgegen](docs/screenshots/mc-chat-start.png)
+
+Ohne `--yes` fragt `mc.py` vor jedem Schreiben und vor jedem Kommando nach.
+`j` führt aus, Enter oder `n` lehnt ab, und jeder andere Text geht als
+Begründung zurück an das Modell („nimm Port 5030 statt 5020“):
+
+![mc.py zeigt den Dateiinhalt und fragt vor dem Schreiben und vor dem Ausführen nach](docs/screenshots/mc-chat-rueckfrage.png)
+
+Nach dem Abschluss fasst `mc.py` zusammen, bietet einen Git-Commit als
+Sicherungspunkt an und nimmt den nächsten Auftrag entgegen. Der Verlauf bleibt
+erhalten, „ergänze …“ bezieht sich also auf das eben Gebaute. `exit` oder
+Ctrl-D beendet den Chat, `/help` zeigt die Slash-Kommandos:
+
+![mc.py schließt den ersten Auftrag ab und nimmt einen Folgeauftrag entgegen](docs/screenshots/mc-chat-folgeauftrag.png)
+
+**`po.py` als Vorstufe.** `po.py` fragt nach dem Wunsch, stellt höchstens eine
+Rückfrage und zeigt den fertigen Auftragstext. Enter startet `mc.py` damit,
+ein Text ändert den Auftrag, `n` bricht ab. Bei größeren Wünschen entsteht
+stattdessen ein Plan aus mehreren Schritten, die nacheinander als eigene
+`mc.py`-Läufe gebaut werden. `--yes` und `--check` werden an `mc.py`
+durchgereicht, `--no-run` gibt nur den Auftrag aus:
+
+![po.py macht aus einem Wunsch einen ausformulierten Auftrag und fragt nach Freigabe](docs/screenshots/po-dialog.png)
+
+`po.py` neigt dazu, einen Wunsch großzügig auszulegen. Es hilft, gleich
+dazuzuschreiben, was nicht gebraucht wird („nur diese eine Datei, keine
+Tests, kein Packaging“).
+
+Die Bilder stammen aus echten Sitzungen gegen ein lokales Modell
+(`Inkling-2-Mini-4bit` über Splash), aufgezeichnet in einem Pseudo-Terminal
+und als Bild gerendert. Die Zeilen `[Request-Diagnose]` erscheinen bei nativen
+Tool-Aufrufen nach jedem Request.
+
 ### `mc` getrennt vom Projekt betreiben (empfohlen)
 
 Damit sich `mc.py` **nicht** mit dem bearbeiteten Projekt vermischt, sollte das
@@ -1376,4 +1426,5 @@ oder Kosten. Details im Haftungsausschluss in der `LICENSE`-Datei.
 | `mc_benchmark/abnahme.py` | Abnahme-Batterie für eine Benchmark-App (8 Kern- und 3 Validierungsfälle); nutzt ein projektlokales `.venv` oder `venv` |
 | `README.md`        | Diese Datei                                  |
 | `requirements.txt` | Abhängigkeiten (keine — nur Stdlib-Hinweis)  |
+| `docs/screenshots/` | Bilder für diese README (Terminal-Sitzungen von `mc.py` und `po.py`) |
 | `LICENSE`          | MIT-Lizenz + Haftungsausschluss              |
