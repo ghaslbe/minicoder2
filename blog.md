@@ -8155,6 +8155,82 @@ Qwen4-Logs fielen drei Dinge auf, die jetzt geaendert sind.
 
 Tests: 359 -> 365 gruen.
 
+### Nachtrag: funktioniert, sieht aber nach nichts aus
+
+Die Apps der drei Modelle bestehen die Abnahme und sehen alle gleich aus:
+Formular oben, Tabelle darunter, ein gruener und ein roter Knopf in jeder
+Zeile. Inklings ganzes Stylesheet hat 2,3 KB. Der Auftrag verlangt eben nur
+"eine einfache HTML-Oberflaeche", und niemand schaut je auf das Ergebnis.
+
+**Versuch 1: Gestaltungsauftrag als Skill.** Neu: `mc_skills/design.md`. Der
+Skill haengt an eine beliebige Aufgabe konkrete Vorgaben an -- Design-Variablen
+in `:root`, Abstaende nur aus einem Raster, Schriftskala, Dunkelmodus, Dialoge
+statt `alert()`, Toasts, Leer-/Lade-/Fehlerzustand, Inline-SVG statt Emojis,
+keine externen Abhaengigkeiten. Aufruf: `mc.py "/design <Aufgabe>"`. Derselbe
+CRUD-Auftrag, Inkling, Port 5021 (auf 5020 lief gerade die Muse-App), je ein
+Lauf:
+
+| | Dauer | Schritte | Ausgang | Abnahme | CSS / JS / HTML |
+|---|---:|---:|---|---|---|
+| ohne Skill | 180 s | 43 | sauberer `finish` | 8/8 · 3/3 | 2,3 / 4,5 / 2,0 KB |
+| mit `/design` | 378 s | 43 | Schrittlimit | 8/8 · 3/3 | 12,6 / 15,2 / 6,2 KB |
+
+Der Lauf mit Skill sah im Geruest sofort besser aus -- und zeigte im Browser
+nichts an. Real beobachtet: die Seite bleibt bei "Personen werden geladen…"
+stehen, die Konsole meldet `Uncaught TypeError: Cannot read properties of
+undefined (reading 'addEventListener')` in `app.js` Zeile 416. Dort steht
+`els.btnEmptyAction`, definiert ist `els.emptyAction`. Die Abnahme merkt davon
+nichts: sie prueft per `curl`. Das Modell hat es geahnt -- die letzten Schritte
+vor dem Limit installierten `jsdom`, um die Seite ohne Browser zu testen.
+
+**Ein eigener Fehler dazwischen.** Als Nachbesserung bekam das Modell die
+Konsolen-Meldung von Hand -- mit dem falschen Knopf: Zeile 415 (`btnRetry`)
+statt 416. Der Knopf existiert, das Modell suchte 40 Schritte und 212 Sekunden
+an der falschen Stelle und reparierte nichts. Eine Zeilennummer ohne die Zeile
+daneben ist eine Einladung zum Verlesen, fuer Menschen wie fuer Modelle.
+
+**Versuch 2: `mc.py` schaut selbst in den Browser.** Neu: die Aktion
+`browser_check`. Sie laedt eine lokale Seite in einem Headless-Browser
+(Chrome, Chromium, Edge, Brave) und gibt zurueck, was `curl` nicht sieht:
+Konsolen-Fehler samt Quellzeile, nicht geladene Dateien und den Text, der nach
+dem Ausfuehren des JavaScripts sichtbar ist (ohne per `hidden`, geschlossenem
+`<dialog>` oder `display:none` Verstecktes). Ein Bildschirmfoto landet unter
+`.mc-runtime/browser/`. Im Check-Modus verlangt `mc.py` einen fehlerfreien
+`browser_check` vor dem `finish`, sobald Oberflaechen-Dateien geaendert wurden;
+ohne installierten Browser entfaellt das. Geladen werden nur `127.0.0.1`,
+`localhost` und Dateien im Projekt.
+
+Derselbe kaputte Stand, diesmal nur mit dem Auftrag "pruefe die Oberflaeche mit
+browser_check und behebe die Ursache": sauberer `finish` nach 50 Sekunden. Der
+erste Check meldete den Fehler mit Quellzeile, das Modell verglich die Namen,
+aenderte eine Stelle, der zweite Check war fehlerfrei. Abnahme weiter
+8/8 · 3/3.
+
+![CRUD-App ohne Design-Skill](docs/screenshots/design-ohne-skill.png)
+
+![CRUD-App mit Design-Skill und Browser-Check](docs/screenshots/design-mit-skill.png)
+
+![Dieselbe App im Dunkelmodus](docs/screenshots/design-mit-skill-dunkel.png)
+
+Das Ergebnis hat Initialen-Avatare, ein Suchfeld, Symbol-Knoepfe, formatierte
+Datumsangaben, Gedankenstriche fuer leere Felder und einen Dunkelmodus --
+alles Punkte aus dem Skill. Je ein Lauf, also ein Befund und kein Beweis; die
+Dialoge und die schmale Ansicht wurden nicht durchgeklickt.
+
+**Nebenbei gefunden: der Server, der nicht starb.** Der Lauf ohne Skill
+hinterliess seinen Server auf Port 5021 und blockierte damit den naechsten.
+Real beobachtet: Hintergrundstart `rm -f persons.db && ./.venv/bin/python
+app.py`. Verfolgt wurde die Start-Shell (pid 88977), der Server war ihr Kind
+(88980). `kill 88977` beendete nur die Shell, `kill 88980` wurde zweimal als
+fremder Prozess abgelehnt, und nach "2/2 Hintergrundprozess(e) beendet"
+lauschte er weiter. **Fix:** als eigener Prozess gilt jetzt die ganze
+Prozessgruppe eines Starts -- fuer den Kill-Schutz wie fuer das Aufraeumen am
+Ende.
+
+Tests: 365 -> 375 gruen. Noch nicht gebaut: das Bildschirmfoto dem Modell als
+Bild zurueckzugeben. Inkling meldet in `/v1/models` Bildeingabe; ob es damit
+Gestaltungsfehler erkennt, die keinen Konsolen-Fehler werfen, ist offen.
+
 ### Was offen bleibt
 
 - **Schrittlimit.** 40 ist fuer Qwen4 zu knapp; ob ein hoeheres Limit die

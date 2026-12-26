@@ -365,6 +365,16 @@ python3 mc.py --check --plan --max-steps 60 "Erstelle ... und pruefe es wirklich
   einem Dev-Server selbst, bis der Timeout greift.
 - `--max-steps` sollte höher als der Default gesetzt werden: jede
   Nachbesserungsrunde kostet zusätzliche Schritte.
+- **Browser-Check für Oberflächen.** `curl` sieht nur das HTML, nicht ob das
+  JavaScript läuft. Wurden Oberflächen-Dateien geändert (`.html`, `.css`,
+  `.js`, `.jsx`, `.ts`, `.tsx`, `.vue`, `.svelte`), verlangt `mc` vor dem
+  `finish` einen fehlerfreien `browser_check` (höchstens zwei Nachfragen).
+  Die Aktion lädt eine **lokale** Seite in einem Headless-Browser (Chrome,
+  Chromium, Edge oder Brave) und meldet Konsolen-Fehler samt Quellzeile, nicht
+  geladene Dateien und den Text, der nach dem Ausführen des JavaScripts
+  sichtbar ist; ein Bildschirmfoto landet unter
+  `.mc-runtime/browser/letzter-check.png`. Ohne installierten Browser entfällt
+  die Forderung; `MC_BROWSER=<pfad>` nennt einen, `MC_BROWSER=0` schaltet ab.
 
 ### Verbose-Modus
 
@@ -478,7 +488,7 @@ lästig), stehen die Einstellungen einmal in `~/.mc.json` — danach reicht
 Unterstützte Schlüssel: `base_url`, `model`, `api_key`, `headers` (Objekt oder
 String), `proxy`, `ca_bundle`, `check`, `fence`, `verbose`, `max_steps`,
 `keep_context`, `tool_mode`, `context_length`, `frequency_penalty`,
-`max_tokens_per_call`, `max_tokens_growth`, `finish_grace_steps`. Ein anderer Ort geht per `MC_CONFIG=<pfad>`. **Rangfolge
+`max_tokens_per_call`, `max_tokens_growth`, `finish_grace_steps`, `browser`. Ein anderer Ort geht per `MC_CONFIG=<pfad>`. **Rangfolge
 überall: CLI-Flag > Env-Variable > Konfig-Datei > eingebauter Default.**
 
 ### Umgebungsvariablen
@@ -495,6 +505,7 @@ String), `proxy`, `ca_bundle`, `check`, `fence`, `verbose`, `max_steps`,
 | `MC_VERBOSE`    | *(leer)*                    | `1` = passive Statuszeilen einschalten |
 | `MC_MAX_STEPS`  | `40`                        | Max. Agenten-Schritte pro Aufgabe      |
 | `MC_FINISH_GRACE_STEPS` | `3`                 | Zugabe aufs Schrittlimit je Abschluss-Nachfrage (Check, Plan, Notizen, Diff-Review); `0` = keine |
+| `MC_BROWSER` | automatisch gefunden      | Pfad zum Browser für `browser_check`; `0` = Browser-Check aus |
 | `MC_KEEP_CONTEXT` | `3`                       | Letzte N Schritte voll im Kontext (Beschneidung) |
 | `MC_FENCE`      | `1` (an)                    | `0` = Fence-Modus abschalten (JSON-Strings) |
 | `MC_TOOL_MODE`  | `text`                      | `native` = strukturierte Tool-Aufrufe statt Action-Fences |
@@ -576,6 +587,7 @@ export MC_HEADERS="X-Trace-Id: abc123; X-App: minicoder"
 | `grep`        | `{"action":"grep","pattern":"..."}`                           | nein      |
 | `ask`         | `{"action":"ask","question":"..."}`                           | fragt     |
 | `run`         | `{"action":"run","command":"...","background":false,"timeout":120}` | **ja** |
+| `browser_check` | `{"action":"browser_check","url":"http://127.0.0.1:5020/"}` (oder `"path":"index.html"`) | nein |
 | `finish`      | `{"action":"finish","summary":"..."}`                         | —         |
 
 `list_dir` und der Projektüberblick beim Start zeigen die eigenen Dateien von
@@ -590,7 +602,11 @@ gestarteten Prozesse werden beim Programmende automatisch beendet (POSIX
 Kindprozessen). Auf POSIX gilt das auch für Prozesse, die ein normales `run`
 per Shell-`&` hinterlässt: `mc` erkennt sie nach dem Kommando, meldet ihre
 PID und behandelt sie wie einen `"background":true`-Start; läuft ein normales
-`run` in den Timeout, wird seine ganze Prozessgruppe beendet;
+`run` in den Timeout, wird seine ganze Prozessgruppe beendet. Als eigener
+Prozess gilt dabei die ganze Prozessgruppe eines Starts: bei
+`rm -f daten.db && python app.py` im Hintergrund also auch der Server, nicht
+nur die Start-Shell – `kill` auf ihn ist erlaubt, und das Aufräumen am Ende
+trifft ihn mit;
 `"timeout"` (Sekunden, max. 300, Default 120) begrenzt normale, blockierende
 Kommandos. Offensichtlich destruktive Kommandos (`sudo`, `rm -rf /` o. ä.)
 werden unabhängig von `--yes` immer abgelehnt.
@@ -837,6 +853,23 @@ einer Eingabe wird auch **ohne** Slash als Skill erkannt, wenn es exakt
 einem Skill-Namen entspricht. `/skills` listet alles, `/help` zeigt
 auch die eingebauten Kommandos, und bei Vertippern gibt es „Meintest
 du …?"-Vorschläge.
+
+**Skill `design`.** `mc_skills/design.md` hängt an eine beliebige Aufgabe
+einen Gestaltungsauftrag an: Design-Variablen (Abstände, Schriftskala,
+Farben, Dunkelmodus), Typografie, Aufbau, Bausteine mit allen Zuständen
+(Dialoge statt `alert()`, Toasts, Leer-, Lade- und Fehlerzustand) und
+Feinschliff. Aufruf: `python3 mc.py "/design Baue eine …"`. Derselbe
+CRUD-Auftrag, dasselbe lokale Modell (`Inkling-2-Mini-4bit`), je ein Lauf:
+
+| Ohne Skill | Mit Skill und Browser-Check |
+|---|---|
+| ![CRUD-App ohne Design-Skill](docs/screenshots/design-ohne-skill.png) | ![CRUD-App mit Design-Skill](docs/screenshots/design-mit-skill.png) |
+
+Der Skill allein reichte nicht: Der Lauf lief ins Schrittlimit und die Seite
+blieb im Browser bei „Personen werden geladen…“ stehen, obwohl die API-Abnahme
+bestand. Erst mit dem Browser-Check (siehe `--check`) fand und behob das
+Modell den JavaScript-Fehler selbst. Der Skill muss im Projekt unter
+`mc_skills/` oder global unter `~/.mc/skills/` liegen.
 
 **Einstellungen & Profile in der Sitzung:**
 
@@ -1436,5 +1469,6 @@ oder Kosten. Details im Haftungsausschluss in der `LICENSE`-Datei.
 | `mc_benchmark/abnahme.py` | Abnahme-Batterie für eine Benchmark-App (8 Kern- und 3 Validierungsfälle); nutzt ein projektlokales `.venv` oder `venv` |
 | `README.md`        | Diese Datei                                  |
 | `requirements.txt` | Abhängigkeiten (keine — nur Stdlib-Hinweis)  |
-| `docs/screenshots/` | Bilder für diese README (Terminal-Sitzungen von `mc.py` und `po.py`) |
+| `docs/screenshots/` | Bilder für diese README (Terminal-Sitzungen von `mc.py` und `po.py`, Vergleich mit und ohne Design-Skill) |
+| `mc_skills/` | Mitgelieferte Skills, u. a. `design.md` (Gestaltungsauftrag) und `crud-personen.md` (Benchmark-Aufgabe) |
 | `LICENSE`          | MIT-Lizenz + Haftungsausschluss              |
