@@ -40,8 +40,21 @@ Shell-Prozesse bekommen projektlokale Home-/Cache-/Temp-Verzeichnisse unter
 Python-Pakete bitte lokal installieren: `python3 -m venv .venv`, dann
 `.venv/bin/python -m pip install ...`. Das private HOME kann vorhandene
 benutzerspezifische Tool-Konfigurationen unsichtbar machen.
-**Das ist keine Sandbox:** Skripte, Unterprozesse, verschleierte Befehle und
-gleichzeitige Dateiaenderungen koennen diese Schutzmassnahmen umgehen.
+**Unter macOS setzt das Betriebssystem die Grenze durch** (`sandbox-exec`, auch
+fuer Skripte und Unterprozesse): Kommandos des Modells schreiben nur im
+Projektordner und lesen keine Dateien aus anderen Benutzer-, Volume- oder
+Temp-Ordnern. Ausgenommen sind die Ordner des Suchpfads und installierte
+Laufzeiten (Python, Node, ...). Systemordner wie `/etc` bleiben lesbar, lokale
+Dienste auf `localhost` erreichbar. Beim Start zeigt `mc`, ob die Sperre aktiv
+ist; `MC_SANDBOX=0` schaltet sie ab.
+**Unter Linux und Windows ist das keine Sandbox:** Dort prueft `mc` nur das
+Kommando; Skripte, Unterprozesse und verschleierte Befehle koennen das umgehen.
+
+**Internet** ist fuer Kommandos des Modells an (z.B. `pip install`, `npm
+install`); das Modell ist angewiesen, es nur zu nutzen, wenn der Auftrag es
+braucht. `--no-net` (oder `MC_NET=0`) sperrt es: Erreichbar sind dann nur lokale
+Adressen, bereits installierte Pakete funktionieren weiter. Unter macOS ist auch
+das eine echte Sperre, sonst nur eine Huerde fuer gaengige Werkzeuge.
 
 Jeder mc-Chat-Request schreibt eine `[Request-Diagnose]`-JSON-Zeile ins Log
 (`mc_run.log`; aufs Terminal kommt sie nur mit `--verbose`):
@@ -489,7 +502,7 @@ lästig), stehen die Einstellungen einmal in `~/.mc.json` — danach reicht
 Unterstützte Schlüssel: `base_url`, `model`, `api_key`, `headers` (Objekt oder
 String), `proxy`, `ca_bundle`, `check`, `fence`, `verbose`, `max_steps`,
 `keep_context`, `tool_mode`, `context_length`, `frequency_penalty`,
-`max_tokens_per_call`, `max_tokens_growth`, `finish_grace_steps`, `browser`. Ein anderer Ort geht per `MC_CONFIG=<pfad>`. **Rangfolge
+`max_tokens_per_call`, `max_tokens_growth`, `finish_grace_steps`, `browser`, `net`, `sandbox`. Ein anderer Ort geht per `MC_CONFIG=<pfad>`. **Rangfolge
 überall: CLI-Flag > Env-Variable > Konfig-Datei > eingebauter Default.**
 
 ### Umgebungsvariablen
@@ -504,9 +517,11 @@ String), `proxy`, `ca_bundle`, `check`, `fence`, `verbose`, `max_steps`,
 | `MC_PROXY`      | *(leer)*                    | HTTP(S)-Proxy (Zscaler/Firmennetz)     |
 | `MC_CA_BUNDLE`  | *(leer)*                    | Pfad zu eigenem CA-Zertifikat          |
 | `MC_VERBOSE`    | *(leer)*                    | `1` = passive Statuszeilen einschalten |
-| `MC_MAX_STEPS`  | `40`                        | Max. Agenten-Schritte pro Aufgabe      |
+| `MC_MAX_STEPS`  | `40`                        | Max. Antworten des Modells pro Aufgabe (mehrere Aktionen in einer Antwort zählen einmal) |
 | `MC_FINISH_GRACE_STEPS` | `3`                 | Zugabe aufs Schrittlimit je Abschluss-Nachfrage (Check, Plan, Notizen, Diff-Review); `0` = keine |
 | `MC_BROWSER` | automatisch gefunden      | Pfad zum Browser für `browser_check`; `0` = Browser-Check aus |
+| `MC_NET` | `1`                        | Internet für Kommandos des Modells; `0` (oder `--no-net`) = nur lokale Adressen |
+| `MC_SANDBOX` | `1`                    | Projektgrenze unter macOS per `sandbox-exec` durchsetzen; `0` = aus |
 | `MC_KEEP_CONTEXT` | `3`                       | Letzte N Schritte voll im Kontext (Beschneidung) |
 | `MC_FENCE`      | `1` (an)                    | `0` = Fence-Modus abschalten (JSON-Strings) |
 | `MC_TOOL_MODE`  | `text`                      | `native` = strukturierte Tool-Aufrufe statt Action-Fences |
@@ -1375,9 +1390,11 @@ manuellen `git init` vorher.
   `diskpart`) — auch mit `--yes`.
 - Schrittlimit pro Aufgabe (Default **40**, via `--max-steps` / `MC_MAX_STEPS`)
   als Schutz vor Endlosschleifen. Die einmaligen Abschluss-Nachfragen von `mc`
-  selbst (Check, Plan, Notizen, Diff-Review) zählen nicht dagegen: jede
+  selbst (Check, Browser, Plan, Notizen, Diff-Review) zählen nicht dagegen: jede
   verlängert das Limit um `MC_FINISH_GRACE_STEPS` Schritte (Default 3). Es gibt
-  höchstens vier davon je Aufgabe, die Zugabe ist also auf 12 Schritte begrenzt.
+  höchstens sechs davon je Aufgabe (Browser bis zu zweimal), die Zugabe ist also
+  auf 18 Schritte begrenzt. Gezählt werden Antworten des Modells: Mehrere Aktionen
+  in einer Antwort sind ein Schritt.
 - **120 s** Timeout pro Shell-Kommando (bis **300 s** einstellbar über
   `"timeout"` in der `run`-Aktion); Dauerläufer gehören mit
   `"background":true` gestartet, damit sie den Agenten nicht blockieren.
@@ -1433,7 +1450,7 @@ Ablauf:
    damit, ein Text schlaegt eine Aenderung vor (geht zurueck an
    `po.py`), `n` bricht ab.
 4. `mc.py` laeuft danach ganz normal als Subprozess mit der fertigen
-   Aufgabe als Argument.
+   Aufgabe samt Abnahmekriterien als Argument.
 
 Wichtige Optionen (siehe `python3 po.py --help` fuer alle):
 
@@ -1441,7 +1458,7 @@ Wichtige Optionen (siehe `python3 po.py --help` fuer alle):
 |---|---|
 | `--dir <pfad>` | Projektverzeichnis (Kontext + wird an `mc.py` weitergereicht, Default `.`) |
 | `--no-run` | `mc.py` NICHT automatisch starten — nur die fertige Aufgabe ausgeben (z.B. zum Kopieren) |
-| `--check` / `--plan` / `--yes` | 1:1 an `mc.py` durchgereicht |
+| `--check` / `--plan` / `--yes` / `--no-net` | 1:1 an `mc.py` durchgereicht |
 | `--base-url` / `--model` / `--api-key` | wie bei `mc.py`, Default aus `MC_BASE_URL` / `MC_MODEL` / `MC_API_KEY` |
 
 `po.py` nutzt denselben Endpunkt/dieselben Env-Variablen wie `mc.py`

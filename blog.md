@@ -8257,6 +8257,43 @@ das Bildschirmfoto dem Modell als Bild zurueckzugeben. Beide Modelle melden in
 einen Konsolen-Fehler noch ein faelschlich sichtbares Element erzeugen, ist
 offen.
 
+### Nachtrag: eine lange Kette zeigt andere Fehler als ein kurzer Lauf
+
+Muse Glimmer baut die Personen-App ueber `po.py` und `mc.py` weiter aus: 41
+knappe Wuensche nacheinander, jeder mit eigenem Lauf, danach eine unabhaengige
+Pruefung (API, Bestandsdaten, alle Seiten im Browser, eigene Tests der App). Am
+Code der App hilft niemand mit. Die Kette laeuft noch; die ersten vier Wuensche
+(Tests, Firmen, Detailseite, Schlagworte) waren ohne Nachbessern gruen. Ihre
+Protokolle zeigten aber Fehler im Werkzeug, die jedes Modell treffen:
+
+- **Buendeln wurde bestraft.** Jede Aktion zaehlte als Schritt, auch mehrere aus
+  einer Antwort. Real beobachtet: 53 Antworten verbrauchten 83 Schritte, der Lauf
+  endete am Limit ohne finish. **Fix:** Das Limit zaehlt Antworten.
+- **Aufzaehlung als Pfad gelesen.** "db.py/app.py/web.py" galt als eine fehlende
+  Datei; nach zwei abgelehnten finish schrieb das Modell drei vorhandene Dateien
+  unveraendert neu. **Fix:** Aufzaehlungen werden erkannt.
+- **Falsche Ablehnungen im Shell-Schutz.** `$PWD` wurde mit dem Startverzeichnis
+  von mc aufgeloest, `.venv/bin/python` am Anfang einer zweiten Zeile galt als
+  fremder Pfad, Text in einem Heredoc ebenso. **Fix:** Aufloesung und Trennung wie
+  in der Shell; Ablehnungen nennen jetzt den erlaubten Weg (`$TMPDIR`, `kill <pid>`).
+- **Browser-Check uebersehen.** Das Modell suchte Playwright und baute einen
+  eigenen DOM-Test. **Fix:** Nach einem Serverstart mit geaenderter Oberflaeche
+  nennt mc `browser_check`.
+- **po.py verlor Information.** Abnahmekriterien eines Einzelauftrags erreichten
+  `mc.py` nie, von den Projekt-Notizen sah po.py nur 1500 Zeichen. **Fix:** Beides
+  wird weitergegeben (Notizen bis 8000 Zeichen, sonst Anfang und Ende).
+
+Dazu die Grenzen: Bisher pruefte mc nur den Text eines Kommandos. Unter macOS
+laufen Kommandos jetzt in `sandbox-exec`: schreiben nur im Projekt, kein Lesen in
+anderen Benutzer-, Volume- und Temp-Ordnern. Internet ist an und mit `--no-net`
+sperrbar. Zwei eigene Fehler fielen erst im echten Versuch auf: Die erste
+Netzregel liess Verbindungen nach aussen durch, und die erste Ordnerregel sperrte
+das Projekt selbst mit aus.
+
+Tests: 376 -> 389 gruen, einer davon prueft die Sperren mit echter Sandbox. Nicht
+gemessen: ob die Aenderungen Laeufe messbar verkuerzen, und wie sich die
+schwaechere Pruefung unter Linux und Windows schlaegt.
+
 ### Was offen bleibt
 
 - **Schrittlimit.** 40 ist fuer Qwen4 zu knapp; ob ein hoeheres Limit die
