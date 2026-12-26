@@ -57,6 +57,8 @@ import uuid
 import urllib.request
 import urllib.error
 from urllib.parse import urlsplit
+from html import unescape as _html_unescape
+from html.parser import HTMLParser
 
 try:
     import mc_terminal  # optionaler Terminal-Komfort (Slash-Kommandos, /skills)
@@ -189,6 +191,8 @@ CHECK = _truthy(_setting("MC_CHECK", "check", False))
 # nicht erst im Protokoll.
 ANALYSE = _truthy(_setting("MC_ANALYSE", "analyse", False))
 RAN_SINCE_WRITE = False    # seit letztem Schreiben ein run mit exit=0?
+UI_DIRTY = False           # Oberflaechen-Datei geaendert und seither kein
+                           # fehlerfreier browser_check (siehe do_browser_check)
 BG_PROCS = []              # Hintergrundprozesse (Dev-Server); Ende: aufgeraeumt
 # Selbst genanntes Pruefprogramm aus der Plan-Phase (--plan --check): wird bei
 # einem verfruehten finish woertlich zurueckgespielt, statt nur generisch an
@@ -3949,7 +3953,7 @@ def _shell_guard(command):
                 targets.append(value)
             if targets and targets[0].startswith("-"):
                 targets = targets[1:]
-            own = {str(p.pid) for p in BG_PROCS if p.poll() is None}
+            own = _own_pids()
             if not targets or any(t.lstrip("-") not in own for t in targets):
                 return "ABGELEHNT: kill darf nur von mc gestartete Hintergrundprozesse beenden"
         if token in ("--global", "--system", "--user", "--break-system-packages"):
@@ -4011,6 +4015,10 @@ class _TrackedProcess:
         self.pid = pid
         self.args = cmd
         self.returncode = None
+        try:
+            self.pgid = os.getpgid(pid) if sys.platform != "win32" else None
+        except OSError:
+            self.pgid = None
 
     def poll(self):
         if self.returncode is None:
@@ -4046,6 +4054,36 @@ def _group_members(pgid):
         if len(parts) == 2 and parts[0].isdigit() and parts[1] == str(pgid):
             pids.append(int(parts[0]))
     return pids
+
+
+def _proc_group(p):
+    """Prozessgruppe eines verfolgten Prozesses (POSIX). Ein background-Start
+    laeuft mit start_new_session, seine Gruppe traegt also seine eigene PID;
+    ein per Shell hinterlassener Prozess merkt sich die Gruppe beim Erfassen."""
+    return getattr(p, "pgid", None) or p.pid
+
+
+def _own_pids():
+    """PIDs, die der kill-Schutz als eigene anerkennt: die verfolgten Prozesse
+    UND alle Mitglieder ihrer Prozessgruppen. Real beobachtet: background-Start
+    'rm -f persons.db && ./.venv/bin/python app.py' -- verfolgt wurde die Shell,
+    der Server war ihr Kind. 'kill <shell-pid>' beendete nur die Shell, der
+    Server lief weiter, 'kill <server-pid>' wurde als fremd abgelehnt, und nach
+    '2/2 Hintergrundprozess(e) beendet' hielt er den Port weiter belegt."""
+    own = {str(p.pid) for p in BG_PROCS if p.poll() is None}
+    if sys.platform == "win32" or not BG_PROCS:
+        return own
+    groups = {str(_proc_group(p)) for p in BG_PROCS}
+    try:
+        out = subprocess.run(["ps", "-A", "-o", "pid=,pgid="], capture_output=True,
+                             text=True, timeout=5).stdout
+    except Exception:
+        return own
+    for line in out.splitlines():
+        parts = line.split()
+        if len(parts) == 2 and parts[1] in groups:
+            own.add(parts[0])
+    return own
 
 
 def _run_foreground(cmd, timeout, environment):
@@ -4209,20 +4247,259 @@ def kill_bg_procs():
     'taskkill /T' (os.killpg existiert dort nicht; vorher wurde die Exception
     still geschluckt und jeder Dev-Server blieb als Zombie zurueck)."""
     import signal
+    posix = sys.platform != "win32"
     for p in BG_PROCS:
-        if p.poll() is None:
-            try:
-                if sys.platform == "win32":
+        try:
+            if not posix:
+                if p.poll() is None:
                     subprocess.run(["taskkill", "/F", "/T", "/PID", str(p.pid)],
                                    capture_output=True, timeout=10)
-                else:
-                    os.killpg(os.getpgid(p.pid), signal.SIGTERM)
-            except Exception:
-                pass
+            elif _group_alive(_proc_group(p)):
+                # Die GRUPPE zaehlt, nicht der verfolgte Prozess: ist nur die
+                # Start-Shell beendet, laeuft ihr Kind (der Server) noch.
+                os.killpg(_proc_group(p), signal.SIGTERM)
+            elif p.poll() is None:
+                os.killpg(os.getpgid(p.pid), signal.SIGTERM)
+        except Exception:
+            pass
     if BG_PROCS:
         time.sleep(0.5)
-        n = sum(1 for p in BG_PROCS if p.poll() is not None)
+        n = sum(1 for p in BG_PROCS
+                if p.poll() is not None and not (posix and _group_alive(_proc_group(p))))
         info(f"{n}/{len(BG_PROCS)} Hintergrundprozess(e) beendet.")
+
+
+# ------------------------------ Browser-Check ------------------------------
+# Real beobachtet (Inkling, CRUD-Aufgabe mit Gestaltungsauftrag): Abnahme per
+# curl 8/8, aber im Browser blieb die Seite bei "Personen werden geladen…"
+# stehen -- app.js brach mit "Uncaught TypeError" ab, weil ein Element unter
+# anderem Namen angesprochen wurde als definiert. curl sieht nur das HTML,
+# nicht ob das JavaScript laeuft. Das Modell hat das geahnt und kurz vor dem
+# Schrittlimit jsdom installiert, um die Seite ohne Browser zu testen.
+BROWSER = str(_setting("MC_BROWSER", "browser", "") or "")
+UI_EXTS = (".html", ".htm", ".css", ".js", ".mjs", ".jsx", ".ts", ".tsx", ".vue", ".svelte")
+_BROWSER_PATH = None
+_CONSOLE_RE = re.compile(
+    r'\[[^\]\n]*?:(?P<level>[A-Z]+):CONSOLE[:(](?P<line>\d+)\)?\]\s+"(?P<msg>.*?)", '
+    r'source: (?P<src>\S*) \((?P<srcline>\d+)\)')
+_CONSOLE_PROBLEM = re.compile(
+    r"Uncaught|Error\b|Failed to load|is not defined|is not a function|Refused to|"
+    r"Unexpected token|Access to fetch")
+
+
+def _find_browser():
+    """Pfad zu einem Chromium-artigen Browser, sonst ''. MC_BROWSER bzw.
+    "browser" in der Konfiguration nennt einen Pfad; '0'/'aus' schaltet ab."""
+    global _BROWSER_PATH
+    if _BROWSER_PATH is not None:
+        return _BROWSER_PATH
+    wahl = BROWSER.strip()
+    if wahl.lower() in ("0", "off", "aus", "none", "false", "no", "nein"):
+        _BROWSER_PATH = ""
+        return ""
+    kandidaten = [os.path.expanduser(wahl)] if wahl else []
+    kandidaten += [
+        "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+        "/Applications/Chromium.app/Contents/MacOS/Chromium",
+        "/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge",
+        "/Applications/Brave Browser.app/Contents/MacOS/Brave Browser",
+        r"C:\Program Files\Google\Chrome\Application\chrome.exe",
+        r"C:\Program Files (x86)\Google\Chrome\Application\chrome.exe",
+        r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe",
+    ]
+    for name in ("google-chrome", "google-chrome-stable", "chromium", "chromium-browser",
+                 "microsoft-edge", "brave-browser", "chrome"):
+        found = shutil.which(name)
+        if found:
+            kandidaten.append(found)
+    for k in kandidaten:
+        if k and os.path.isfile(k) and os.access(k, os.X_OK):
+            _BROWSER_PATH = k
+            return k
+    _BROWSER_PATH = ""
+    return ""
+
+
+class _VisibleText(HTMLParser):
+    """Sammelt den Text einer gerenderten Seite ohne das, was per Markup
+    versteckt ist: hidden-Attribut, <dialog> ohne open, display:none im
+    style-Attribut, aria-hidden, dazu script/style/template. Per CSS-Klasse
+    Verstecktes erkennt das nicht -- dafuer gibt es das Bildschirmfoto."""
+    _VOID = {"area", "base", "br", "col", "embed", "hr", "img", "input", "link",
+             "meta", "source", "track", "wbr"}
+    _SKIP = {"script", "style", "template", "noscript", "svg", "head"}
+
+    def __init__(self):
+        super().__init__(convert_charrefs=True)
+        self.parts, self.title, self._stack, self._in_title = [], "", [], False
+
+    def _hidden(self, tag, attrs):
+        a = {k: (v or "") for k, v in attrs}
+        if tag in self._SKIP or "hidden" in a or a.get("aria-hidden") == "true":
+            return True
+        if tag == "dialog" and "open" not in a:
+            return True
+        return bool(re.search(r"display\s*:\s*none", a.get("style", "")))
+
+    def handle_starttag(self, tag, attrs):
+        if tag == "title":
+            self._in_title = True
+        if tag in self._VOID:
+            return
+        self._stack.append((tag, self._hidden(tag, attrs) or
+                            bool(self._stack and self._stack[-1][1])))
+
+    def handle_endtag(self, tag):
+        if tag == "title":
+            self._in_title = False
+        for i in range(len(self._stack) - 1, -1, -1):
+            if self._stack[i][0] == tag:
+                del self._stack[i:]
+                break
+
+    def handle_data(self, data):
+        if self._in_title:
+            self.title += data
+        elif not (self._stack and self._stack[-1][1]) and data.strip():
+            self.parts.append(data.strip())
+
+
+def _visible_text(dom, limit=1200):
+    """(Titel, sichtbarer Text) einer gerenderten Seite, Text gekuerzt."""
+    parser = _VisibleText()
+    try:
+        parser.feed(dom)
+    except Exception:
+        pass
+    text = re.sub(r"\s+", " ", " · ".join(parser.parts)).strip()
+    if len(text) > limit:
+        text = text[:limit].rstrip() + " … (gekuerzt)"
+    return parser.title.strip(), text
+
+
+def _source_line(src, lineno):
+    """Die Quellzeile zu einer Konsolen-Meldung, wenn die Datei im Projekt
+    liegt -- damit das Modell nicht raten muss, was in 'app.js Zeile 416' steht."""
+    rel = urlsplit(src).path.lstrip("/")
+    if not rel:
+        return ""
+    root = _project_root()
+    kandidaten = [os.path.join(root, rel)]
+    kandidaten += [os.path.join(root, p) for p in project_overview(root, 400)
+                   if p.replace(os.sep, "/").endswith("/" + rel) or
+                   os.path.basename(p) == os.path.basename(rel)]
+    for path in kandidaten:
+        if os.path.isfile(path) and not _project_path_error(path):
+            try:
+                with open(path, encoding="utf-8", errors="replace") as f:
+                    lines = f.read().splitlines()
+            except OSError:
+                continue
+            if 1 <= lineno <= len(lines):
+                return f"{os.path.relpath(path, root)}:{lineno}: {lines[lineno - 1].strip()[:160]}"
+    return ""
+
+
+def _parse_console(stderr):
+    """Konsolen-Meldungen aus Chromes Logausgabe: (probleme, sonstige)."""
+    probleme, sonstige = [], []
+    for m in _CONSOLE_RE.finditer(stderr or ""):
+        msg, src, srcline = m.group("msg"), m.group("src"), int(m.group("srcline"))
+        eintrag = msg[:300]
+        if src:
+            eintrag += f"  [{urlsplit(src).path or src} Zeile {srcline}]"
+            quelle = _source_line(src, srcline)
+            if quelle:
+                eintrag += f"\n      {quelle}"
+        ziel = (probleme if m.group("level") in ("ERROR", "FATAL")
+                or _CONSOLE_PROBLEM.search(msg) else sonstige)
+        if eintrag not in ziel:
+            ziel.append(eintrag)
+    return probleme, sonstige
+
+
+def do_browser_check(args):
+    """Laedt eine LOKALE Seite in einem Headless-Browser und meldet, was curl
+    nicht sieht: Konsolen-Fehler (mit Quellzeile), nicht geladene Dateien und
+    den Text, der nach dem Ausfuehren des JavaScripts sichtbar ist. Legt ein
+    Bildschirmfoto unter .mc-runtime/browser/ ab."""
+    global UI_DIRTY
+    url = str(args.get("url") or "").strip()
+    path = str(args.get("path") or "").strip()
+    if path and not url:
+        error = _project_path_error(path)
+        if error:
+            return False, error
+        if not os.path.isfile(path):
+            return False, f"FEHLER: Datei nicht gefunden: {path}"
+        url = "file://" + urllib.request.pathname2url(os.path.realpath(path))
+    if not url:
+        return False, ('FEHLER: browser_check braucht "url" (z.B. http://127.0.0.1:5020/) '
+                       'oder "path" (eine HTML-Datei im Projekt).')
+    teile = urlsplit(url)
+    if teile.scheme in ("http", "https"):
+        if (teile.hostname or "").lower() not in ("127.0.0.1", "localhost", "::1", "0.0.0.0"):
+            return False, ("ABGELEHNT: browser_check laedt nur lokale Adressen "
+                           "(127.0.0.1/localhost) oder Dateien im Projekt.")
+    elif teile.scheme == "file":
+        error = _project_path_error(urllib.request.url2pathname(teile.path))
+        if error:
+            return False, error
+    else:
+        return False, "ABGELEHNT: browser_check kennt nur http://, https:// und file://."
+    browser = _find_browser()
+    if not browser:
+        UI_DIRTY = False  # ohne Browser kann der Check nicht verlangt werden
+        return False, ("Kein Chromium-artiger Browser gefunden (Chrome, Chromium, Edge, "
+                       "Brave; MC_BROWSER=<pfad> nennt einen). Pruefe die Oberflaeche "
+                       "ersatzweise so gut es ohne Browser geht (curl auf Seite und "
+                       "statische Dateien, node --check fuer JavaScript).")
+    ordner = os.path.join(_project_root(), ".mc-runtime", "browser")
+    profil = os.path.join(ordner, "profil")
+    foto = os.path.join(ordner, "letzter-check.png")
+    try:
+        os.makedirs(profil, exist_ok=True)
+        if os.path.exists(foto):
+            os.remove(foto)
+    except OSError as e:
+        return False, f"FEHLER: {ordner} nicht anlegbar: {e}"
+    cmd = [browser, "--headless=new", "--disable-gpu", "--no-first-run",
+           "--no-default-browser-check", "--disable-extensions", "--hide-scrollbars",
+           f"--user-data-dir={profil}", "--virtual-time-budget=6000",
+           "--enable-logging=stderr", "--window-size=1280,900",
+           f"--screenshot={foto}", "--dump-dom", url]
+    try:
+        r = subprocess.run(cmd, capture_output=True, text=True, errors="replace",
+                           timeout=60, stdin=subprocess.DEVNULL)
+    except subprocess.TimeoutExpired:
+        return False, "FEHLER: der Browser hat nach 60 s nicht geantwortet."
+    except OSError as e:
+        return False, f"FEHLER beim Start des Browsers: {e}"
+    finally:
+        shutil.rmtree(profil, ignore_errors=True)
+    dom, log = r.stdout or "", r.stderr or ""
+    if "ERR_CONNECTION_REFUSED" in log + dom or "chrome-error://" in dom or not dom.strip():
+        return False, (f"BROWSER-CHECK {url}: Seite nicht erreichbar. Laeuft der Server? "
+                       'Starte ihn mit "background":true und pruefe mit curl, dann erneut.')
+    probleme, sonstige = _parse_console(log)
+    titel, text = _visible_text(dom)
+    zeilen = [f"BROWSER-CHECK {url}", f"Titel: {titel or '(keiner)'}"]
+    if probleme:
+        zeilen.append(f"Konsole: {len(probleme)} Fehler")
+        zeilen += [f"  - {p}" for p in probleme[:8]]
+    else:
+        zeilen.append("Konsole: keine Fehler")
+    if sonstige:
+        zeilen.append("Weitere Konsolen-Meldungen: " + " | ".join(s.splitlines()[0] for s in sonstige[:4]))
+    zeilen.append("Sichtbarer Text nach dem Laden: " + (text or "(nichts)"))
+    if os.path.isfile(foto):
+        zeilen.append("Bildschirmfoto: " + os.path.relpath(foto, _project_root()))
+    if probleme:
+        zeilen.append("Die Seite laeuft so nicht fehlerfrei. Behebe die Ursache an der "
+                      "genannten Quellzeile und fuehre browser_check erneut aus.")
+        return False, "\n".join(zeilen)
+    UI_DIRTY = False
+    return True, "\n".join(zeilen)
 
 
 DISPATCH = {
@@ -4237,6 +4514,7 @@ DISPATCH = {
     "ask": do_ask,
     "run": do_run,
     "explore": do_explore,
+    "browser_check": do_browser_check,
 }
 
 
@@ -4278,6 +4556,10 @@ NATIVE_TOOLS = [
     _tool_schema("run", "Run a shell command. Use background for servers.",
                  {"command": _PATH, "background": _BOOL,
                   "timeout": {"type": "integer", "minimum": 1, "maximum": 300}}, ("command",)),
+    _tool_schema("browser_check", "Load a LOCAL page in a headless browser: reports console "
+                 "errors with source line and the text visible after JavaScript ran. "
+                 "Use it for every UI; curl cannot see whether the JavaScript works.",
+                 {"url": _STR, "path": _STR}),
     _tool_schema("explore", "Explore broadly with isolated read-only context.",
                  {"task": _PATH}, ("task",)),
     _tool_schema("plan", "End the analysis phase with concrete changes, one file per point.",
@@ -4423,6 +4705,7 @@ Available actions (field "action"):
   grep        -> {"action":"grep","pattern":"<text or regex>"}  (searches file CONTENTS, returns file:line)
   ask         -> {"action":"ask","question":"<question for the user>"}
   run         -> {"action":"run","command":"<shell command>"}  (optional: "background":true for long-running processes like dev servers, "timeout":<sec, max 300>)
+  browser_check -> {"action":"browser_check","url":"http://127.0.0.1:<port>/"}  (loads a LOCAL page in a headless browser: console errors with source line + the text visible after JavaScript ran; alternatively "path":"<html file>")
   finish      -> {"action":"finish","summary":"<short summary>"}
 
 Do NOT use <tool_call> tags, XML-style function calls (e.g. <function=...>),
@@ -4627,7 +4910,11 @@ your work after the last change (at least one run with exit=0):
      error cases (an unknown ID should return 404, not success) and INVALID
      INPUT: a MISSING and an EMPTY required field must BOTH be rejected
      (400), not slip through as success.
-  4. TAKE error messages SERIOUSLY and fix them, then check again.
+  4. If the task has a web UI: start the server and load the page with
+     {"action":"browser_check","url":"http://127.0.0.1:<port>/"}. curl only
+     sees the HTML; browser_check reports JavaScript errors and what is
+     actually visible. Fix what it reports and run it again.
+  5. TAKE error messages SERIOUSLY and fix them, then check again.
 Background processes are terminated automatically at the end. Don't rely on
 your memory of what a library 'should have' — check it for real (e.g.
 ls node_modules/@material/web/) instead of guessing."""
@@ -5382,8 +5669,9 @@ def run_task(messages, model):
 
 def _run_task(messages, model):
     """Fuehrt die Agenten-Schleife aus, bis 'finish' oder das Schrittlimit erreicht ist."""
-    global RAN_SINCE_WRITE, CLEAN_FINISH, CURRENT_MODEL, EXPLORED, HAS_CODE
+    global RAN_SINCE_WRITE, CLEAN_FINISH, CURRENT_MODEL, EXPLORED, HAS_CODE, UI_DIRTY
     CLEAN_FINISH = False
+    UI_DIRTY = False
     CURRENT_MODEL = model
     EXPLORED = False
     HAS_CODE = None
@@ -5413,6 +5701,7 @@ def _run_task(messages, model):
                                # die naechste Lese-Aktion blockiert statt nur gemahnt
     ctx_overflows = 0   # vom Endpoint gemeldete Kontext-Ueberlaeufe
     budget_warned = False
+    browser_probes = 0   # wie oft das finish wegen fehlendem browser_check zurueckging
     notes_probe_done = False
     check_finish_pending = False  # finish wurde nur mangels Pruefung abgelehnt
     plan_probe_done = False
@@ -5894,6 +6183,24 @@ def _run_task(messages, model):
                 _append_obs(messages, obs, pending_actions)
                 step_limit += FINISH_GRACE_STEPS
                 continue
+            # Browser-Nachfrage (Check-Modus, hoechstens zweimal): Oberflaechen-
+            # Dateien wurden geaendert, aber die Seite lief seither nie
+            # fehlerfrei im Browser. Ohne das besteht eine App die curl-Pruefung
+            # und zeigt im Browser trotzdem nichts an (siehe do_browser_check).
+            if CHECK and UI_DIRTY and browser_probes < 2 and _find_browser():
+                browser_probes += 1
+                obs = ("FINISH-NACHFRAGE (Check-Modus) — du hast Oberflaechen-Dateien "
+                       "geaendert, aber die Seite seitdem nicht fehlerfrei im Browser "
+                       "geladen. curl sieht nur das HTML, nicht ob das JavaScript "
+                       "laeuft. Starte den Server falls noetig (\"background\":true) "
+                       "und fuehre browser_check mit der Start-URL aus, z.B. "
+                       "{\"action\":\"browser_check\",\"url\":\"http://127.0.0.1:<port>/\"}. "
+                       "Behebe gemeldete Konsolen-Fehler, pruefe erneut und gib "
+                       "danach finish aus.")
+                print(f"{C.YELLOW}⚠ Browser-Nachfrage vor dem finish.{C.RESET}")
+                _append_obs(messages, obs, pending_actions)
+                step_limit += FINISH_GRACE_STEPS
+                continue
             # Plan-Nachfrage: das finish wird gegen den EIGENEN Aenderungsplan
             # aus der Analyse-Phase gehalten (einmalig) — dasselbe Prinzip wie
             # beim Check-Modus: das Modell an seinem eigenen Versprechen
@@ -6102,6 +6409,8 @@ def _run_task(messages, model):
             for p in paths:
                 if p not in TOUCHED:
                     TOUCHED.append(p)
+            if any(str(p).lower().endswith(UI_EXTS) for p in paths):
+                UI_DIRTY = True
             valed = validate_written(paths)
             if valed:
                 print(f"{C.RED}⚠ {valed.splitlines()[0]}{C.RESET}")

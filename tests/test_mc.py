@@ -40,6 +40,7 @@ def _clean_state(tmp_path, monkeypatch):
     mc._TEMP_OVERRIDE = None
     mc._MAX_TOKENS_RAISED = 0
     mc.LAST_COMPLETION_TOKENS = 0
+    mc.UI_DIRTY = False
     yield
 
 
@@ -2274,3 +2275,168 @@ def test_zugabe_ist_begrenzt_und_schuetzt_weiter_vor_schleifen(monkeypatch, caps
     assert ergebnis != "fertig"
     assert "Schrittlimit (2 + 3 fuer Abschluss-Nachfragen) erreicht" in capsys.readouterr().out
     assert len(aufrufe) <= 2 + 3 + 1     # Limit + Zugabe + Uebergabe-Request
+
+
+# ------ Hintergrundstart: das Kind der Start-Shell gehoert auch zu mc -------
+
+@pytest.mark.skipif(sys.platform == "win32", reason="Prozessgruppen sind POSIX")
+def test_kind_eines_hintergrundstarts_ist_eigener_prozess(monkeypatch):
+    # Real beobachtet: background-Start 'rm -f persons.db && python app.py'.
+    # Verfolgt wurde die Shell; nach 'kill <shell>' lief der Server weiter,
+    # 'kill <server>' wurde abgelehnt, und am Ende blieb der Port belegt.
+    import signal
+    import time
+    echtes_sleep = time.sleep
+    monkeypatch.setattr(mc, "AUTO_YES", True)
+    monkeypatch.setattr(mc.time, "sleep", lambda s: echtes_sleep(min(s, 0.4)))
+    vorher = list(mc.BG_PROCS)
+    kind = None
+    try:
+        ok, msg = mc.do_run({"command": "sleep 30 ; echo ende", "background": True})
+        assert ok, msg
+        shell = [p for p in mc.BG_PROCS if p not in vorher][0]
+        kinder = [pid for pid in mc._group_members(shell.pid) if pid != shell.pid]
+        assert kinder, "Start-Shell hat kein Kind in ihrer Gruppe"
+        kind = kinder[0]
+        os.kill(shell.pid, signal.SIGTERM)
+        shell.wait(timeout=5)
+        os.kill(kind, 0)                                   # das Kind lebt weiter
+        assert mc._shell_guard(f"kill {kind}") == ""      # ... und darf beendet werden
+        assert mc._shell_guard("kill 1") != ""            # Fremdes bleibt verboten
+        mc.kill_bg_procs()
+        echtes_sleep(0.3)
+        with pytest.raises(OSError):
+            os.kill(kind, 0)                               # Aufraeumen trifft die Gruppe
+    finally:
+        if kind:
+            try:
+                os.kill(kind, 9)
+            except OSError:
+                pass
+        for p in [p for p in mc.BG_PROCS if p not in vorher]:
+            mc.BG_PROCS.remove(p)
+
+
+# ------------------------------ Browser-Check ------------------------------
+
+_CHROME_LOG = ('[1:2:1226/22:INFO:CONSOLE:3] "Uncaught TypeError: Cannot read properties of '
+               'undefined (reading \'addEventListener\')", source: http://127.0.0.1:5021/static/app.js (3)\n'
+               '[1:2:1226/22:INFO:CONSOLE:9] "geladen", source: http://127.0.0.1:5021/static/app.js (9)\n')
+
+
+def test_sichtbarer_text_laesst_verstecktes_weg():
+    titel, text = mc._visible_text(
+        '<html><head><title>Liste</title><style>p{}</style></head><body><h1>Personen</h1>'
+        '<div hidden>Laedt <b>noch</b></div><dialog>zu</dialog><dialog open>offen</dialog>'
+        '<p style="display: none">weg</p><br><p>Mara</p><script>var x</script></body></html>')
+    assert titel == "Liste"
+    assert text == "Personen · offen · Mara"
+
+
+def test_konsolen_fehler_bekommt_die_quellzeile():
+    # Real beobachtet: "app.js Zeile 416" -- und ohne die Zeile daneben wurde
+    # der falsche Knopf verdaechtigt.
+    os.mkdir("static")
+    with open("static/app.js", "w") as f:
+        f.write("const els = {};\n\nels.btnEmptyAction.addEventListener('click', f);\n")
+    probleme, sonstige = mc._parse_console(_CHROME_LOG)
+    assert len(probleme) == 1 and "Uncaught TypeError" in probleme[0]
+    assert "static/app.js:3: els.btnEmptyAction.addEventListener" in probleme[0]
+    assert len(sonstige) == 1 and sonstige[0].startswith("geladen")
+
+
+def test_browser_check_laedt_nur_lokales():
+    ok, msg = mc.do_browser_check({"url": "https://example.org/"})
+    assert not ok and "ABGELEHNT" in msg
+    ok, msg = mc.do_browser_check({"url": "ftp://127.0.0.1/"})
+    assert not ok and "ABGELEHNT" in msg
+    ok, msg = mc.do_browser_check({"path": "../draussen.html"})
+    assert not ok
+    ok, msg = mc.do_browser_check({})
+    assert not ok and "braucht" in msg
+
+
+def _fake_browser(monkeypatch, dom, log):
+    class R:
+        stdout, stderr, returncode = dom, log, 0
+    aufrufe = []
+    monkeypatch.setattr(mc, "_find_browser", lambda: "/fake/browser")
+    monkeypatch.setattr(mc.subprocess, "run", lambda cmd, **kw: aufrufe.append(cmd) or R())
+    return aufrufe
+
+
+def test_browser_check_meldet_konsolen_fehler(monkeypatch):
+    aufrufe = _fake_browser(monkeypatch, "<html><body><p>Personen werden geladen…</p></body></html>", _CHROME_LOG)
+    mc.UI_DIRTY = True
+    ok, msg = mc.do_browser_check({"url": "http://127.0.0.1:5021/"})
+    assert not ok
+    assert "Konsole: 1 Fehler" in msg and "Uncaught TypeError" in msg
+    assert "Personen werden geladen" in msg
+    assert mc.UI_DIRTY is True                       # Fehler: der Check gilt nicht als bestanden
+    assert aufrufe and aufrufe[0][-1] == "http://127.0.0.1:5021/" and "--dump-dom" in aufrufe[0]
+
+
+def test_browser_check_ohne_fehler_gilt_als_geprueft(monkeypatch):
+    _fake_browser(monkeypatch, "<html><head><title>T</title></head><body><p>Mara</p></body></html>", "")
+    mc.UI_DIRTY = True
+    ok, msg = mc.do_browser_check({"url": "http://localhost:5021/"})
+    assert ok and "Konsole: keine Fehler" in msg and "Mara" in msg
+    assert mc.UI_DIRTY is False
+
+
+def test_browser_check_seite_nicht_erreichbar(monkeypatch):
+    _fake_browser(monkeypatch, "", "ERROR net::ERR_CONNECTION_REFUSED")
+    ok, msg = mc.do_browser_check({"url": "http://127.0.0.1:5999/"})
+    assert not ok and "nicht erreichbar" in msg
+
+
+def test_browser_check_ohne_browser(monkeypatch):
+    monkeypatch.setattr(mc, "_find_browser", lambda: "")
+    mc.UI_DIRTY = True
+    ok, msg = mc.do_browser_check({"url": "http://127.0.0.1:5021/"})
+    assert not ok and "Kein Chromium-artiger Browser" in msg
+    assert mc.UI_DIRTY is False                      # dann kann er nicht verlangt werden
+
+
+_HTML_SCHREIBEN = ('```action\n{"action":"write_file","path":"index.html"}\n```\n'
+                   '```content\n<!doctype html><title>T</title><p>Hallo</p>\n```')
+_PRUEFEN = '```action\n{"action":"run","command":"echo ok"}\n```'
+_BROWSER = '```action\n{"action":"browser_check","path":"index.html"}\n```'
+
+
+def _check_lauf(monkeypatch, antworten, browser=True):
+    monkeypatch.setattr(mc, "CHECK", True)
+    monkeypatch.setattr(mc, "CHECK_PLAN", "")
+    monkeypatch.setattr(mc, "GIT_ROLLBACK", False)
+    monkeypatch.setattr(mc, "AUTO_YES", True)
+    monkeypatch.setattr(mc, "LAST_REASONING_CHARS", 0)
+    monkeypatch.setattr(mc, "_find_browser", lambda: "/fake/browser" if browser else "")
+    echtes_run = mc.subprocess.run
+
+    class R:
+        stdout, stderr, returncode = "<html><head><title>T</title></head><body><p>Hallo</p></body></html>", "", 0
+
+    def run(cmd, **kw):
+        return R() if cmd and cmd[0] == "/fake/browser" else echtes_run(cmd, **kw)
+
+    monkeypatch.setattr(mc.subprocess, "run", run)
+    folge = iter(antworten)
+    monkeypatch.setattr(mc, "chat_stream", lambda messages, model: next(folge, "Uebergabe."))
+    messages = [{"role": "system", "content": "sys"}, {"role": "user", "content": "aufgabe"}]
+    return mc.run_task(messages, "m"), messages
+
+
+def test_check_modus_verlangt_browser_check_fuer_oberflaechen(monkeypatch, capsys):
+    ergebnis, messages = _check_lauf(monkeypatch, [
+        _HTML_SCHREIBEN, _PRUEFEN, _FERTIG, _FERTIG, _FERTIG, _BROWSER, _FERTIG, _FERTIG, _FERTIG])
+    out = capsys.readouterr().out
+    assert "Browser-Nachfrage vor dem finish" in out
+    assert any("BROWSER-CHECK" in str(m.get("content")) for m in messages)
+    assert ergebnis == "fertig"
+
+
+def test_check_modus_ohne_browser_verlangt_nichts(monkeypatch, capsys):
+    ergebnis, _ = _check_lauf(monkeypatch, [
+        _HTML_SCHREIBEN, _PRUEFEN, _FERTIG, _FERTIG, _FERTIG, _FERTIG], browser=False)
+    assert "Browser-Nachfrage" not in capsys.readouterr().out
+    assert ergebnis == "fertig"
