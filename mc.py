@@ -31,7 +31,7 @@ Env-Variablen:
 Konfig-Datei (fuer den Alltag): ~/.mc.json bzw. MC_CONFIG=<pfad> — Schluessel
 base_url, model, api_key, headers, proxy, ca_bundle, check, analyse, fence,
 verbose, max_steps, keep_context, tool_mode, context_length, frequency_penalty,
-max_tokens_per_call, max_tokens_growth.
+max_tokens_per_call, max_tokens_growth, finish_grace_steps.
 Rangfolge: CLI-Flag > Env > Konfig > Default.
 """
 
@@ -122,6 +122,15 @@ INSECURE = False                                     # TLS-Pruefung abschalten (
 VERBOSE = _truthy(_setting("MC_VERBOSE", "verbose", False))  # passive Logausgaben
 
 MAX_STEPS = int(_setting("MC_MAX_STEPS", "max_steps", 40))  # Sicherheitslimit pro Aufgabe
+# Das Schrittlimit schuetzt vor Endlosschleifen. Die einmaligen Abschluss-
+# Nachfragen (Check, Plan, Notizen, Diff-Review) kommen aber von mc selbst und
+# erst, NACHDEM das Modell fertig melden wollte. Real beobachtet (Qwen4, CRUD-
+# Benchmark): finish in Schritt 38 von 40, Diff-Selbstreview lehnt einmal ab,
+# das Modell bessert nach, prueft -- Schrittlimit, obwohl die App fertig war.
+# Jede dieser Nachfragen verlaengert das Limit deshalb um so viele Schritte.
+# Es gibt hoechstens vier davon je Aufgabe, die Verlaengerung ist also
+# begrenzt; der Schleifenschutz bleibt. 0 = altes Verhalten.
+FINISH_GRACE_STEPS = max(0, int(_setting("MC_FINISH_GRACE_STEPS", "finish_grace_steps", 3)))
 PROJECT_ROOT = None  # Fixed once in main, after --dir; never controlled by the model.
 MAX_OUTPUT_CHARS = 8000  # Trunkierung von Tool-Ausgaben an das Modell
 _SPILL_N = 0             # Zaehler fuer Spill-Dateien gekuerzter Ausgaben
@@ -157,6 +166,12 @@ MC_VERLAUF = "mc_verlauf.json"  # Sitzungs-Verlauf fuer --resume
 MC_LOG = "mc_run.log"      # IMMER geschriebenes Klartext-Protokoll (siehe _Tee) --
                             # .log-Endung absichtlich: von der in praktisch jedem
                             # Projekt schon vorhandenen '*.log'-.gitignore-Regel erfasst
+# mc-eigene Dateien im Projektordner: Protokoll, Sitzungsverlauf, Laufzeit-
+# Ordner. Sie erscheinen nicht in list_dir und im Projektueberblick. Real
+# beobachtet: in einem leeren Projekt las das Modell als Erstes mc_run.log --
+# das Protokoll des eigenen Laufs -- und verbrauchte dafuer Schritt und Kontext.
+# Lesbar bleiben sie (read_file), falls der Nutzer ausdruecklich danach fragt.
+MC_OWN_FILES = frozenset({MC_LOG, MC_VERLAUF, ".mc-runtime"})
 RESUME = False             # --resume: Verlauf sichern und fortsetzen
 MAX_FINISH_REJECTS = 2     # so oft wird ein verfruehtes finish zurueckgewiesen
 EXPECTED_FILES = []        # aus der Aufgabe extrahierte Dateipfade (Finish-Check)
@@ -453,6 +468,17 @@ def rl_prompt(s):
     return _ANSI_RE.sub(lambda m: "\001" + m.group(1) + "\002", s)
 
 
+def _emit_diagnose(line):
+    """Schreibt eine Diagnosezeile IMMER ins Lauf-Protokoll (MC_LOG), aufs
+    Terminal aber nur mit --verbose. Im Chat steht sonst nach jedem Request
+    eine mehrzeilige JSON-Zeile zwischen den Schritten."""
+    out = sys.stdout
+    if VERBOSE:
+        print("\n" + line, flush=True)
+    elif isinstance(out, _Tee):
+        out.log_only("\n" + line + "\n")
+
+
 class _Tee:
     """Spiegelt alles, was auf einen Stream geschrieben wird, zusaetzlich
     (ohne ANSI-Farbcodes) in eine Log-Datei IM PROJEKT -- damit nach einem
@@ -473,6 +499,14 @@ class _Tee:
         except (OSError, ValueError):
             pass  # Log-Schreibfehler duerfen den eigentlichen Lauf nie stoppen
         return len(data)
+
+    def log_only(self, data):
+        """Nur ins Protokoll, nicht auf den Stream (siehe _emit_diagnose)."""
+        try:
+            self._log_file.write(_ANSI_RE.sub("", data))
+            self._log_file.flush()
+        except (OSError, ValueError):
+            pass
 
     def flush(self):
         self._stream.flush()
@@ -806,7 +840,7 @@ class RequestDiagnostics:
                       prompt_tokens=prompt, completion_tokens=completion, reasoning_tokens=reasoning,
                       answer_tokens=max(0, completion-reasoning) if completion is not None and reasoning is not None else None,
                       cached_tokens=cached, cache_fraction=cached/prompt if cached is not None and prompt else None)
-        print("\n[Request-Diagnose] " + json.dumps(record, ensure_ascii=True), flush=True)
+        _emit_diagnose("[Request-Diagnose] " + json.dumps(record, ensure_ascii=True))
 
 
 class NativeReply:
@@ -3410,6 +3444,8 @@ def do_list_dir(args):
     try:
         entries = []
         for name in sorted(os.listdir(path)):
+            if name in MC_OWN_FILES:
+                continue  # mc-Zubehoer, kein Projektbestand (s. MC_OWN_FILES)
             full = os.path.join(path, name)
             tag = "/" if os.path.isdir(full) else ""
             entries.append(name + tag)
@@ -3535,6 +3571,8 @@ def project_overview(root=".", max_entries=200):
                              if d not in IGNORE_DIRS and not d.startswith(".") and not _is_venv_dir(os.path.join(dirpath, d)))
         rel = os.path.relpath(dirpath, root)
         for fn in sorted(filenames):
+            if fn in MC_OWN_FILES:
+                continue
             paths.append(fn if rel == "." else os.path.join(rel, fn))
             if len(paths) >= max_entries:
                 paths.append(f"... (>{max_entries} Dateien, gekuerzt)")
@@ -5395,7 +5433,10 @@ def _run_task(messages, model):
                            # dran ist oder verworfen wird (Abbruch bei Fehler:
                            # jeder Fehler-/Gate-Pfad unten laesst pending_ok auf
                            # False, s. _append_obs-Aufrufe ohne pending_ok=True)
-    for step in range(1, MAX_STEPS + 1):
+    step_limit = MAX_STEPS  # waechst nur durch Abschluss-Nachfragen (FINISH_GRACE_STEPS)
+    step = 0
+    while step < step_limit:
+        step += 1
         _save_transcript(messages)
         if pending_actions and pending_ok:
             # Reale Beobachtung (mehrere Modelle unabhaengig voneinander,
@@ -5433,7 +5474,7 @@ def _run_task(messages, model):
             # Wichtigsten waere besser gewesen). Der Hinweis wird an die letzte
             # user-Nachricht angehaengt statt als eigene Message (zwei user-Rollen
             # hintereinander vertragen manche Chat-Templates nicht).
-            remaining = MAX_STEPS - step + 1
+            remaining = step_limit - step + 1
             if (not budget_warned and remaining <= 5
                     and messages and messages[-1]["role"] in ("user", "tool")):
                 budget_warned = True
@@ -5851,6 +5892,7 @@ def _run_task(messages, model):
                        "behebe, was auffaellt. Danach gib erneut finish aus.")
                 print(f"{C.YELLOW}⚠ {obs.splitlines()[0][:120]}{C.RESET}")
                 _append_obs(messages, obs, pending_actions)
+                step_limit += FINISH_GRACE_STEPS
                 continue
             # Plan-Nachfrage: das finish wird gegen den EIGENEN Aenderungsplan
             # aus der Analyse-Phase gehalten (einmalig) — dasselbe Prinzip wie
@@ -5868,6 +5910,7 @@ def _run_task(messages, model):
                        "erledigt, gib einfach erneut finish aus.")
                 print(f"{C.YELLOW}⚠ Plan-Nachfrage vor dem finish.{C.RESET}")
                 _append_obs(messages, obs, pending_actions)
+                step_limit += FINISH_GRACE_STEPS
                 continue
             # Notizen-Nachfrage (einmalig, nur wenn Code geschrieben wurde und
             # die Projekt-Notizen NICHT angefasst wurden): die Selbstpflege-
@@ -5888,6 +5931,7 @@ def _run_task(messages, model):
                        "gib einfach erneut finish aus.")
                 print(f"{C.YELLOW}⚠ Notizen-Nachfrage vor dem finish.{C.RESET}")
                 _append_obs(messages, obs, pending_actions)
+                step_limit += FINISH_GRACE_STEPS
                 continue
             # Diff-Selbstreview (einmalig): das eigene Gesamtwerk noch einmal
             # im Zusammenhang sehen, bevor 'fertig' gilt — faengt vergessene
@@ -5910,6 +5954,7 @@ def _run_task(messages, model):
                            "einfach erneut finish aus.")
                     print(f"{C.YELLOW}⚠ Diff-Selbstreview vor dem finish.{C.RESET}")
                     _append_obs(messages, obs, pending_actions)
+                    step_limit += FINISH_GRACE_STEPS
                     continue
             if missing or still_bad:
                 print(f"{C.RED}Achtung: finish trotz offener Probleme akzeptiert "
@@ -6068,7 +6113,9 @@ def _run_task(messages, model):
         pending_ok = True  # ERFOLGREICH -- ggf. wartende Bloecke derselben
                            # Antwort sind jetzt dran (s. Schleifenkopf oben)
 
-    print(f"{C.RED}Schrittlimit ({MAX_STEPS}) erreicht.{C.RESET}")
+    zugabe = (f" + {step_limit - MAX_STEPS} fuer Abschluss-Nachfragen"
+              if step_limit > MAX_STEPS else "")
+    print(f"{C.RED}Schrittlimit ({MAX_STEPS}{zugabe}) erreicht.{C.RESET}")
     _cancel_pending_tools(messages)
     # Erzwungene Uebergabe statt Abbruch mitten in einer Aktion: ein letzter
     # Request, der ausdruecklich KEINE Aktion mehr erlaubt. So endet auch ein

@@ -8,6 +8,7 @@ def record(capsys):
 
 
 def test_request_timings_and_usage(monkeypatch, capsys):
+    monkeypatch.setattr(mc, 'VERBOSE', True)
     ticks = iter([10, 12, 17, 20, 24])
     monkeypatch.setattr(mc.time, 'monotonic', lambda: next(ticks))
     d = mc.RequestDiagnostics('model')
@@ -28,6 +29,7 @@ def test_request_timings_and_usage(monkeypatch, capsys):
 
 
 def test_missing_usage_is_unknown_and_failure_wait_is_measured(monkeypatch, capsys):
+    monkeypatch.setattr(mc, 'VERBOSE', True)
     ticks = iter([0, 45])
     monkeypatch.setattr(mc.time, 'monotonic', lambda: next(ticks))
     d = mc.RequestDiagnostics('model')
@@ -41,9 +43,34 @@ def test_missing_usage_is_unknown_and_failure_wait_is_measured(monkeypatch, caps
 
 
 def test_real_stream_emits_diagnosis(monkeypatch, capsys):
+    monkeypatch.setattr(mc, 'VERBOSE', True)
     lines = [b': keepalive', b'data: {"choices":[{"delta":{"content":"ok"},"finish_reason":"stop"}]}',
              b'data: [DONE]']
     monkeypatch.setattr(mc, '_is_local_engine', lambda: True)
     monkeypatch.setattr(mc, 'build_opener', lambda: _FakeStreamOpener(lines, []))
     assert mc._chat_once([], 'model') == ('ok', 'stop')
     assert record(capsys)['status'] == 'stop'
+
+
+def test_diagnose_ohne_verbose_nur_im_log(monkeypatch, capsys, tmp_path):
+    # Im Chat stand nach jedem Request eine mehrzeilige JSON-Zeile. Sie gehoert
+    # ins Protokoll, aufs Terminal nur mit --verbose.
+    import io, sys
+    log = io.StringIO()
+    monkeypatch.setattr(mc, 'VERBOSE', False)
+    monkeypatch.setattr(sys, 'stdout', mc._Tee(sys.stdout, log))
+    d = mc.RequestDiagnostics('model')
+    d.finish({'prompt_tokens': 10, 'completion_tokens': 5}, 'stop')
+    assert '[Request-Diagnose]' not in capsys.readouterr().out
+    eintrag = json.loads(log.getvalue().split('[Request-Diagnose] ')[-1])
+    assert eintrag['prompt_tokens'] == 10
+
+
+def test_diagnose_mit_verbose_auf_terminal_und_im_log(monkeypatch, capsys):
+    import io, sys
+    log = io.StringIO()
+    monkeypatch.setattr(mc, 'VERBOSE', True)
+    monkeypatch.setattr(sys, 'stdout', mc._Tee(sys.stdout, log))
+    mc.RequestDiagnostics('model').finish(None, 'stop')
+    assert '[Request-Diagnose]' in capsys.readouterr().out
+    assert log.getvalue().count('[Request-Diagnose]') == 1

@@ -2199,3 +2199,78 @@ def test_kill_schutz_ignoriert_umleitungen():
             assert "ABGELEHNT" in mc._shell_guard(cmd), cmd
     finally:
         mc.BG_PROCS.remove(eigen)
+
+
+# ------------- mc-eigene Dateien sind kein Projektbestand ------------------
+
+def test_list_dir_und_ueberblick_zeigen_mc_eigene_dateien_nicht():
+    # Real beobachtet: im leeren Projekt las das Modell als Erstes mc_run.log.
+    for name in ("app.py", mc.MC_LOG, mc.MC_VERLAUF, mc.MC_NOTES):
+        with open(name, "w") as f:
+            f.write("x\n")
+    os.mkdir(".mc-runtime")
+    ok, text = mc.do_list_dir({"path": "."})
+    assert ok
+    zeilen = text.splitlines()[1:]
+    assert "app.py" in zeilen and mc.MC_NOTES in zeilen
+    assert mc.MC_LOG not in zeilen and mc.MC_VERLAUF not in zeilen
+    assert ".mc-runtime/" not in zeilen
+    ueberblick = mc.project_overview(".")
+    assert "app.py" in ueberblick and mc.MC_LOG not in ueberblick
+    ok, inhalt = mc.do_read_file({"path": mc.MC_LOG})
+    assert ok and "x" in inhalt          # ausdruecklich lesen geht weiter
+
+
+# ------- Abschluss-Nachfragen zaehlen nicht gegen das Schrittlimit ---------
+
+def _lauf_mit_notizen_nachfrage(monkeypatch, max_steps, zugabe, antworten):
+    monkeypatch.setattr(mc, "MAX_STEPS", max_steps)
+    monkeypatch.setattr(mc, "FINISH_GRACE_STEPS", zugabe)
+    monkeypatch.setattr(mc, "GIT_ROLLBACK", False)
+    monkeypatch.setattr(mc, "CHECK", False)
+    monkeypatch.setattr(mc, "AUTO_YES", True)
+    monkeypatch.setattr(mc, "LAST_REASONING_CHARS", 0)
+    folge = iter(antworten)
+    aufrufe = []
+
+    def stream(messages, model):
+        aufrufe.append(1)
+        return next(folge, "Uebergabe.")
+
+    monkeypatch.setattr(mc, "chat_stream", stream)
+    messages = [{"role": "system", "content": "sys"},
+                {"role": "user", "content": "aufgabe"}]
+    return mc.run_task(messages, "m"), messages, aufrufe
+
+
+_SCHREIBEN = ('```action\n{"action":"write_file","path":"a.py"}\n```\n'
+              '```content\nA = 1\n```')
+_FERTIG = '```action\n{"action":"finish","summary":"fertig"}\n```'
+_LESEN = '```action\n{"action":"list_dir","path":"."}\n```'
+
+
+def test_abschluss_nachfrage_verlaengert_das_schrittlimit(monkeypatch, capsys):
+    # Schritt 1 schreibt, Schritt 2 meldet fertig -> Notizen-Nachfrage. Mit
+    # Limit 2 waere hier Schluss gewesen, obwohl das Modell fertig war.
+    ergebnis, _, aufrufe = _lauf_mit_notizen_nachfrage(
+        monkeypatch, 2, 3, [_SCHREIBEN, _FERTIG, _FERTIG])
+    assert ergebnis == "fertig"
+    assert len(aufrufe) == 3
+    assert "Schrittlimit" not in capsys.readouterr().out
+
+
+def test_ohne_zugabe_gilt_das_alte_harte_limit(monkeypatch, capsys):
+    ergebnis, _, _ = _lauf_mit_notizen_nachfrage(
+        monkeypatch, 2, 0, [_SCHREIBEN, _FERTIG, _FERTIG])
+    assert ergebnis != "fertig"
+    assert "Schrittlimit (2) erreicht" in capsys.readouterr().out
+
+
+def test_zugabe_ist_begrenzt_und_schuetzt_weiter_vor_schleifen(monkeypatch, capsys):
+    # Nach der Nachfrage dreht das Modell endlos Lese-Runden: die Zugabe gibt
+    # es genau einmal, danach greift das Limit wie bisher.
+    antworten = [_SCHREIBEN, _FERTIG] + [_LESEN] * 50
+    ergebnis, _, aufrufe = _lauf_mit_notizen_nachfrage(monkeypatch, 2, 3, antworten)
+    assert ergebnis != "fertig"
+    assert "Schrittlimit (2 + 3 fuer Abschluss-Nachfragen) erreicht" in capsys.readouterr().out
+    assert len(aufrufe) <= 2 + 3 + 1     # Limit + Zugabe + Uebergabe-Request
