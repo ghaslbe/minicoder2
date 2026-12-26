@@ -57,8 +57,7 @@ import uuid
 import urllib.request
 import urllib.error
 from urllib.parse import urlsplit
-from html import unescape as _html_unescape
-from html.parser import HTMLParser
+import base64
 
 try:
     import mc_terminal  # optionaler Terminal-Komfort (Slash-Kommandos, /skills)
@@ -4279,12 +4278,6 @@ def kill_bg_procs():
 BROWSER = str(_setting("MC_BROWSER", "browser", "") or "")
 UI_EXTS = (".html", ".htm", ".css", ".js", ".mjs", ".jsx", ".ts", ".tsx", ".vue", ".svelte")
 _BROWSER_PATH = None
-_CONSOLE_RE = re.compile(
-    r'\[[^\]\n]*?:(?P<level>[A-Z]+):CONSOLE[:(](?P<line>\d+)\)?\]\s+"(?P<msg>.*?)", '
-    r'source: (?P<src>\S*) \((?P<srcline>\d+)\)')
-_CONSOLE_PROBLEM = re.compile(
-    r"Uncaught|Error\b|Failed to load|is not defined|is not a function|Refused to|"
-    r"Unexpected token|Access to fetch")
 
 
 def _find_browser():
@@ -4320,68 +4313,12 @@ def _find_browser():
     return ""
 
 
-class _VisibleText(HTMLParser):
-    """Sammelt den Text einer gerenderten Seite ohne das, was per Markup
-    versteckt ist: hidden-Attribut, <dialog> ohne open, display:none im
-    style-Attribut, aria-hidden, dazu script/style/template. Per CSS-Klasse
-    Verstecktes erkennt das nicht -- dafuer gibt es das Bildschirmfoto."""
-    _VOID = {"area", "base", "br", "col", "embed", "hr", "img", "input", "link",
-             "meta", "source", "track", "wbr"}
-    _SKIP = {"script", "style", "template", "noscript", "svg", "head"}
-
-    def __init__(self):
-        super().__init__(convert_charrefs=True)
-        self.parts, self.title, self._stack, self._in_title = [], "", [], False
-
-    def _hidden(self, tag, attrs):
-        a = {k: (v or "") for k, v in attrs}
-        if tag in self._SKIP or "hidden" in a or a.get("aria-hidden") == "true":
-            return True
-        if tag == "dialog" and "open" not in a:
-            return True
-        return bool(re.search(r"display\s*:\s*none", a.get("style", "")))
-
-    def handle_starttag(self, tag, attrs):
-        if tag == "title":
-            self._in_title = True
-        if tag in self._VOID:
-            return
-        self._stack.append((tag, self._hidden(tag, attrs) or
-                            bool(self._stack and self._stack[-1][1])))
-
-    def handle_endtag(self, tag):
-        if tag == "title":
-            self._in_title = False
-        for i in range(len(self._stack) - 1, -1, -1):
-            if self._stack[i][0] == tag:
-                del self._stack[i:]
-                break
-
-    def handle_data(self, data):
-        if self._in_title:
-            self.title += data
-        elif not (self._stack and self._stack[-1][1]) and data.strip():
-            self.parts.append(data.strip())
-
-
-def _visible_text(dom, limit=1200):
-    """(Titel, sichtbarer Text) einer gerenderten Seite, Text gekuerzt."""
-    parser = _VisibleText()
-    try:
-        parser.feed(dom)
-    except Exception:
-        pass
-    text = re.sub(r"\s+", " ", " · ".join(parser.parts)).strip()
-    if len(text) > limit:
-        text = text[:limit].rstrip() + " … (gekuerzt)"
-    return parser.title.strip(), text
-
-
 def _source_line(src, lineno):
-    """Die Quellzeile zu einer Konsolen-Meldung, wenn die Datei im Projekt
-    liegt -- damit das Modell nicht raten muss, was in 'app.js Zeile 416' steht."""
-    rel = urlsplit(src).path.lstrip("/")
-    if not rel:
+    """Die Quellzeile zu einer Browser-Meldung, wenn die Datei im Projekt
+    liegt -- damit niemand raten muss, was in 'app.js Zeile 416' steht (real
+    beobachtet: ohne die Zeile daneben wurde der falsche Knopf verdaechtigt)."""
+    rel = urlsplit(src or "").path.lstrip("/")
+    if not rel or lineno < 1:
         return ""
     root = _project_root()
     kandidaten = [os.path.join(root, rel)]
@@ -4395,34 +4332,251 @@ def _source_line(src, lineno):
                     lines = f.read().splitlines()
             except OSError:
                 continue
-            if 1 <= lineno <= len(lines):
+            if lineno <= len(lines):
                 return f"{os.path.relpath(path, root)}:{lineno}: {lines[lineno - 1].strip()[:160]}"
     return ""
 
 
-def _parse_console(stderr):
-    """Konsolen-Meldungen aus Chromes Logausgabe: (probleme, sonstige)."""
+class _CDP:
+    """Minimaler Client fuer das Chrome-DevTools-Protokoll (WebSocket, nur
+    Standardbibliothek): Kommando senden, Antwort abwarten, Ereignisse sammeln."""
+
+    def __init__(self, ws_url, timeout=15):
+        u = urlsplit(ws_url)
+        self.sock = socket.create_connection((u.hostname, u.port), timeout=timeout)
+        key = base64.b64encode(os.urandom(16)).decode()
+        self.sock.sendall((f"GET {u.path} HTTP/1.1\r\nHost: {u.hostname}:{u.port}\r\n"
+                           "Upgrade: websocket\r\nConnection: Upgrade\r\n"
+                           f"Sec-WebSocket-Key: {key}\r\nSec-WebSocket-Version: 13\r\n\r\n").encode())
+        kopf = b""
+        while b"\r\n\r\n" not in kopf:
+            teil = self.sock.recv(4096)
+            if not teil:
+                raise OSError("DevTools-Verbindung abgelehnt")
+            kopf += teil
+        if b" 101 " not in kopf.split(b"\r\n", 1)[0]:
+            raise OSError("DevTools-Handshake fehlgeschlagen")
+        self._rest = kopf.split(b"\r\n\r\n", 1)[1]
+        self._id = 0
+        self.events = []
+
+    def _read(self, n):
+        while len(self._rest) < n:
+            teil = self.sock.recv(65536)
+            if not teil:
+                raise OSError("DevTools-Verbindung beendet")
+            self._rest += teil
+        data, self._rest = self._rest[:n], self._rest[n:]
+        return data
+
+    def _send(self, payload, opcode=0x1):
+        n = len(payload)
+        kopf = bytes([0x80 | opcode])
+        kopf += (bytes([0x80 | n]) if n < 126 else
+                 bytes([0x80 | 126]) + n.to_bytes(2, "big") if n < 65536 else
+                 bytes([0x80 | 127]) + n.to_bytes(8, "big"))
+        maske = os.urandom(4)
+        self.sock.sendall(kopf + maske + bytes(b ^ maske[i % 4] for i, b in enumerate(payload)))
+
+    def _recv(self):
+        """Naechste vollstaendige Textnachricht als dict."""
+        teile = b""
+        while True:
+            b0, b1 = self._read(2)
+            n = b1 & 0x7F
+            if n == 126:
+                n = int.from_bytes(self._read(2), "big")
+            elif n == 127:
+                n = int.from_bytes(self._read(8), "big")
+            maske = self._read(4) if b1 & 0x80 else None
+            data = self._read(n)
+            if maske:
+                data = bytes(b ^ maske[i % 4] for i, b in enumerate(data))
+            opcode = b0 & 0x0F
+            if opcode == 0x8:
+                raise OSError("DevTools-Verbindung geschlossen")
+            if opcode == 0x9:
+                self._send(data, 0xA)
+                continue
+            if opcode == 0xA:
+                continue
+            teile += data
+            if b0 & 0x80:
+                return json.loads(teile.decode("utf-8", "replace"))
+
+    def call(self, method, params=None, timeout=15):
+        self._id += 1
+        mein = self._id
+        self._send(json.dumps({"id": mein, "method": method, "params": params or {}}).encode())
+        ende = time.monotonic() + timeout
+        while time.monotonic() < ende:
+            self.sock.settimeout(max(0.1, ende - time.monotonic()))
+            msg = self._recv()
+            if msg.get("id") == mein:
+                if "error" in msg:
+                    raise OSError(f"{method}: {msg['error'].get('message')}")
+                return msg.get("result", {})
+            self.events.append(msg)
+        raise OSError(f"{method}: keine Antwort")
+
+    def pump(self, seconds, until=None):
+        """Sammelt Ereignisse fuer 'seconds'; endet frueher, sobald 'until' kam."""
+        ende = time.monotonic() + seconds
+        while time.monotonic() < ende:
+            self.sock.settimeout(max(0.05, ende - time.monotonic()))
+            try:
+                msg = self._recv()
+            except (socket.timeout, TimeoutError):
+                return False
+            self.events.append(msg)
+            if until and msg.get("method") == until:
+                return True
+        return False
+
+    def close(self):
+        try:
+            self.sock.close()
+        except OSError:
+            pass
+
+
+# Im Browser ausgewertet: was wirklich sichtbar ist. innerText beachtet das
+# Stylesheet -- anders als ein Blick ins Markup. Real beobachtet (Muse Glimmer):
+# Lade-, Fehler- und Leerzustand trugen alle das Attribut hidden, das Stylesheet
+# setzte auf ihre Klasse aber display:grid, und alle drei standen gleichzeitig
+# auf der Seite. Konsole fehlerfrei, Markup korrekt.
+_BROWSER_JS = r"""(() => {
+  const kennung = (e) => e.tagName.toLowerCase() + (e.id ? '#' + e.id : '') +
+    (typeof e.className === 'string' && e.className.trim()
+      ? '.' + e.className.trim().split(/\s+/).slice(0, 3).join('.') : '');
+  const gezeigt = [];
+  document.querySelectorAll('[hidden]').forEach((e) => {
+    if (getComputedStyle(e).display !== 'none' && e.getClientRects().length) gezeigt.push(kennung(e));
+  });
+  return JSON.stringify({
+    title: document.title,
+    text: document.body ? document.body.innerText : '',
+    hiddenShown: gezeigt.slice(0, 12),
+    overflowX: Math.max(0, document.documentElement.scrollWidth - window.innerWidth),
+  });
+})()"""
+
+
+def _cdp_findings(events):
+    """Wertet gesammelte DevTools-Ereignisse aus: (probleme, sonstige), jeweils
+    Listen von (meldung, quelle, zeile). Ein fehlendes favicon ist kein Fehler."""
     probleme, sonstige = [], []
-    for m in _CONSOLE_RE.finditer(stderr or ""):
-        msg, src, srcline = m.group("msg"), m.group("src"), int(m.group("srcline"))
-        eintrag = msg[:300]
-        if src:
-            eintrag += f"  [{urlsplit(src).path or src} Zeile {srcline}]"
-            quelle = _source_line(src, srcline)
-            if quelle:
-                eintrag += f"\n      {quelle}"
-        ziel = (probleme if m.group("level") in ("ERROR", "FATAL")
-                or _CONSOLE_PROBLEM.search(msg) else sonstige)
-        if eintrag not in ziel:
+
+    def merken(ziel, text, src="", line=0):
+        eintrag = (re.sub(r"\s+", " ", str(text)).strip()[:300], src or "", int(line or 0))
+        if eintrag[0] and eintrag not in ziel:
             ziel.append(eintrag)
+
+    for ev in events:
+        methode, p = ev.get("method"), ev.get("params") or {}
+        if methode == "Runtime.exceptionThrown":
+            d = p.get("exceptionDetails") or {}
+            beschreibung = ((d.get("exception") or {}).get("description") or "").splitlines()
+            text = (d.get("text") or "Uncaught") + (": " + beschreibung[0] if beschreibung else "")
+            frames = (d.get("stackTrace") or {}).get("callFrames") or [{}]
+            merken(probleme, text, d.get("url") or frames[0].get("url"),
+                   (d.get("lineNumber") if d.get("url") else frames[0].get("lineNumber", -1)) + 1
+                   if isinstance(d.get("lineNumber"), int) else 0)
+        elif methode == "Runtime.consoleAPICalled":
+            text = " ".join(str(a.get("value", a.get("description", ""))) for a in p.get("args") or [])
+            frames = (p.get("stackTrace") or {}).get("callFrames") or [{}]
+            merken(probleme if p.get("type") in ("error", "assert") else sonstige, text,
+                   frames[0].get("url"), frames[0].get("lineNumber", -1) + 1)
+        elif methode == "Log.entryAdded":
+            e = p.get("entry") or {}
+            if urlsplit(e.get("url") or "").path.endswith("/favicon.ico"):
+                continue
+            ziel = probleme if e.get("level") == "error" else sonstige
+            text = e.get("text", "")
+            if e.get("url") and e.get("url") not in text:
+                text += " (" + (urlsplit(e["url"]).path or e["url"]) + ")"
+            merken(ziel, text, "", 0)
     return probleme, sonstige
+
+
+def _browser_probe(browser, url, foto):
+    """Laedt url in einem Headless-Browser und liefert ein dict: error (Text
+    oder ''), title, text, hidden_shown, overflow_x, probleme, sonstige."""
+    profil = os.path.join(os.path.dirname(foto), "profil")
+    shutil.rmtree(profil, ignore_errors=True)
+    os.makedirs(profil, exist_ok=True)
+    proc = subprocess.Popen(
+        [browser, "--headless=new", "--disable-gpu", "--no-first-run",
+         "--no-default-browser-check", "--disable-extensions", "--hide-scrollbars",
+         f"--user-data-dir={profil}", "--remote-debugging-port=0",
+         "--window-size=1280,900", "about:blank"],
+        stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    cdp = None
+    try:
+        port_datei = os.path.join(profil, "DevToolsActivePort")
+        ende = time.monotonic() + 20
+        port = ""
+        while time.monotonic() < ende and not port:
+            try:
+                with open(port_datei) as f:
+                    port = f.readline().strip()
+            except OSError:
+                pass
+            if not port:
+                if proc.poll() is not None:
+                    return {"error": "der Browser hat sich sofort beendet"}
+                time.sleep(0.1)
+        if not port.isdigit():
+            return {"error": "der Browser hat keinen DevTools-Port gemeldet"}
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        with opener.open(f"http://127.0.0.1:{port}/json/list", timeout=10) as resp:
+            ziele = json.loads(resp.read().decode("utf-8", "replace"))
+        seite = next((z for z in ziele if z.get("type") == "page"), None)
+        if not seite:
+            return {"error": "der Browser hat keine Seite geoeffnet"}
+        cdp = _CDP(seite["webSocketDebuggerUrl"])
+        for domaene in ("Page", "Runtime", "Log"):
+            cdp.call(domaene + ".enable")
+        nav = cdp.call("Page.navigate", {"url": url}, timeout=20)
+        if nav.get("errorText"):
+            return {"error": "nicht erreichbar (" + nav["errorText"] + ")"}
+        cdp.pump(15, until="Page.loadEventFired")
+        cdp.pump(2.0)       # Nachlauf: fetch-Aufrufe und erstes Rendern
+        wert = cdp.call("Runtime.evaluate", {"expression": _BROWSER_JS, "returnByValue": True})
+        daten = json.loads((wert.get("result") or {}).get("value") or "{}")
+        try:
+            bild = cdp.call("Page.captureScreenshot", {"format": "png"}, timeout=20)
+            with open(foto, "wb") as f:
+                f.write(base64.b64decode(bild.get("data", "")))
+        except (OSError, ValueError):
+            pass
+        probleme, sonstige = _cdp_findings(cdp.events)
+        return {"error": "", "title": daten.get("title", ""), "text": daten.get("text", ""),
+                "hidden_shown": daten.get("hiddenShown") or [],
+                "overflow_x": int(daten.get("overflowX") or 0),
+                "probleme": probleme, "sonstige": sonstige}
+    except (OSError, ValueError, KeyError) as e:
+        return {"error": f"Browser-Steuerung fehlgeschlagen: {e}"}
+    finally:
+        if cdp:
+            cdp.close()
+        try:
+            proc.terminate()
+            proc.wait(timeout=5)
+        except Exception:
+            try:
+                proc.kill()
+            except OSError:
+                pass
+        shutil.rmtree(profil, ignore_errors=True)
 
 
 def do_browser_check(args):
     """Laedt eine LOKALE Seite in einem Headless-Browser und meldet, was curl
-    nicht sieht: Konsolen-Fehler (mit Quellzeile), nicht geladene Dateien und
-    den Text, der nach dem Ausfuehren des JavaScripts sichtbar ist. Legt ein
-    Bildschirmfoto unter .mc-runtime/browser/ ab."""
+    nicht sieht: JavaScript-Fehler (mit Quellzeile), nicht geladene Dateien,
+    den Text, der wirklich sichtbar ist, und Elemente, die als hidden markiert
+    sind, aber trotzdem angezeigt werden. Legt ein Bildschirmfoto unter
+    .mc-runtime/browser/ ab."""
     global UI_DIRTY
     url = str(args.get("url") or "").strip()
     path = str(args.get("path") or "").strip()
@@ -4455,48 +4609,50 @@ def do_browser_check(args):
                        "ersatzweise so gut es ohne Browser geht (curl auf Seite und "
                        "statische Dateien, node --check fuer JavaScript).")
     ordner = os.path.join(_project_root(), ".mc-runtime", "browser")
-    profil = os.path.join(ordner, "profil")
     foto = os.path.join(ordner, "letzter-check.png")
     try:
-        os.makedirs(profil, exist_ok=True)
+        os.makedirs(ordner, exist_ok=True)
         if os.path.exists(foto):
             os.remove(foto)
     except OSError as e:
         return False, f"FEHLER: {ordner} nicht anlegbar: {e}"
-    cmd = [browser, "--headless=new", "--disable-gpu", "--no-first-run",
-           "--no-default-browser-check", "--disable-extensions", "--hide-scrollbars",
-           f"--user-data-dir={profil}", "--virtual-time-budget=6000",
-           "--enable-logging=stderr", "--window-size=1280,900",
-           f"--screenshot={foto}", "--dump-dom", url]
-    try:
-        r = subprocess.run(cmd, capture_output=True, text=True, errors="replace",
-                           timeout=60, stdin=subprocess.DEVNULL)
-    except subprocess.TimeoutExpired:
-        return False, "FEHLER: der Browser hat nach 60 s nicht geantwortet."
-    except OSError as e:
-        return False, f"FEHLER beim Start des Browsers: {e}"
-    finally:
-        shutil.rmtree(profil, ignore_errors=True)
-    dom, log = r.stdout or "", r.stderr or ""
-    if "ERR_CONNECTION_REFUSED" in log + dom or "chrome-error://" in dom or not dom.strip():
-        return False, (f"BROWSER-CHECK {url}: Seite nicht erreichbar. Laeuft der Server? "
-                       'Starte ihn mit "background":true und pruefe mit curl, dann erneut.')
-    probleme, sonstige = _parse_console(log)
-    titel, text = _visible_text(dom)
-    zeilen = [f"BROWSER-CHECK {url}", f"Titel: {titel or '(keiner)'}"]
-    if probleme:
-        zeilen.append(f"Konsole: {len(probleme)} Fehler")
-        zeilen += [f"  - {p}" for p in probleme[:8]]
+    r = _browser_probe(browser, url, foto)
+    if r.get("error"):
+        return False, (f"BROWSER-CHECK {url}: {r['error']}. Laeuft der Server? Starte ihn "
+                       'mit "background":true, pruefe mit curl und versuche es erneut.')
+    befunde = []
+    for text, src, line in r.get("probleme", [])[:8]:
+        eintrag = text + (f"  [{urlsplit(src).path or src} Zeile {line}]" if src else "")
+        quelle = _source_line(src, line)
+        befunde.append(eintrag + (f"\n      {quelle}" if quelle else ""))
+    gezeigt = r.get("hidden_shown") or []
+    if gezeigt:
+        befunde.append(
+            f"{len(gezeigt)} Element(e) tragen das Attribut hidden, werden aber ANGEZEIGT: "
+            + ", ".join(gezeigt) + ". Das Stylesheet ueberschreibt hidden (eine display-"
+            "Regel auf der Klasse gewinnt). Abhilfe: '[hidden] { display: none !important; }' "
+            "ins Stylesheet.")
+    text = re.sub(r"[ \t]*\n\s*", " · ", (r.get("text") or "").strip())
+    if len(text) > 1200:
+        text = text[:1200].rstrip() + " … (gekuerzt)"
+    zeilen = [f"BROWSER-CHECK {url}", f"Titel: {r.get('title') or '(keiner)'}"]
+    if befunde:
+        zeilen.append(f"Befunde: {len(befunde)}")
+        zeilen += [f"  - {b}" for b in befunde]
     else:
-        zeilen.append("Konsole: keine Fehler")
+        zeilen.append("Befunde: keine (keine JavaScript-Fehler, nichts faelschlich sichtbar)")
+    if r.get("overflow_x", 0) > 4:
+        zeilen.append(f"Hinweis: die Seite ist {r['overflow_x']} px breiter als das Fenster "
+                      "(waagerechtes Scrollen bei 1280 px).")
+    sonstige = r.get("sonstige") or []
     if sonstige:
-        zeilen.append("Weitere Konsolen-Meldungen: " + " | ".join(s.splitlines()[0] for s in sonstige[:4]))
-    zeilen.append("Sichtbarer Text nach dem Laden: " + (text or "(nichts)"))
+        zeilen.append("Weitere Konsolen-Meldungen: " + " | ".join(t for t, _, _ in sonstige[:4]))
+    zeilen.append("Sichtbarer Text: " + (text or "(nichts)"))
     if os.path.isfile(foto):
         zeilen.append("Bildschirmfoto: " + os.path.relpath(foto, _project_root()))
-    if probleme:
-        zeilen.append("Die Seite laeuft so nicht fehlerfrei. Behebe die Ursache an der "
-                      "genannten Quellzeile und fuehre browser_check erneut aus.")
+    if befunde:
+        zeilen.append("Die Seite ist so nicht in Ordnung. Behebe die Befunde und fuehre "
+                      "browser_check erneut aus.")
         return False, "\n".join(zeilen)
     UI_DIRTY = False
     return True, "\n".join(zeilen)

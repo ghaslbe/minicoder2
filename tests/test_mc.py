@@ -2319,75 +2319,92 @@ def test_kind_eines_hintergrundstarts_ist_eigener_prozess(monkeypatch):
 
 # ------------------------------ Browser-Check ------------------------------
 
-_CHROME_LOG = ('[1:2:1226/22:INFO:CONSOLE:3] "Uncaught TypeError: Cannot read properties of '
-               'undefined (reading \'addEventListener\')", source: http://127.0.0.1:5021/static/app.js (3)\n'
-               '[1:2:1226/22:INFO:CONSOLE:9] "geladen", source: http://127.0.0.1:5021/static/app.js (9)\n')
+def _probe(monkeypatch, **felder):
+    ergebnis = {"error": "", "title": "T", "text": "Mara", "hidden_shown": [],
+                "overflow_x": 0, "probleme": [], "sonstige": []}
+    ergebnis.update(felder)
+    aufrufe = []
+    monkeypatch.setattr(mc, "_find_browser", lambda: "/fake/browser")
+    monkeypatch.setattr(mc, "_browser_probe",
+                        lambda browser, url, foto: aufrufe.append(url) or dict(ergebnis))
+    return aufrufe
 
 
-def test_sichtbarer_text_laesst_verstecktes_weg():
-    titel, text = mc._visible_text(
-        '<html><head><title>Liste</title><style>p{}</style></head><body><h1>Personen</h1>'
-        '<div hidden>Laedt <b>noch</b></div><dialog>zu</dialog><dialog open>offen</dialog>'
-        '<p style="display: none">weg</p><br><p>Mara</p><script>var x</script></body></html>')
-    assert titel == "Liste"
-    assert text == "Personen · offen · Mara"
+def test_cdp_ereignisse_werden_zu_befunden():
+    events = [
+        {"method": "Runtime.exceptionThrown", "params": {"exceptionDetails": {
+            "text": "Uncaught", "url": "http://127.0.0.1:5021/static/app.js", "lineNumber": 2,
+            "exception": {"description": "TypeError: x is undefined\n    at app.js:3:5"}}}},
+        {"method": "Runtime.consoleAPICalled", "params": {"type": "error", "args": [{"value": "kaputt"}],
+            "stackTrace": {"callFrames": [{"url": "http://127.0.0.1:5021/static/app.js", "lineNumber": 8}]}}},
+        {"method": "Runtime.consoleAPICalled", "params": {"type": "log", "args": [{"value": "geladen"}]}},
+        {"method": "Log.entryAdded", "params": {"entry": {"level": "error",
+            "text": "Failed to load resource: the server responded with a status of 404",
+            "url": "http://127.0.0.1:5021/static/fehlt.css"}}},
+        {"method": "Log.entryAdded", "params": {"entry": {"level": "error", "text": "404",
+            "url": "http://127.0.0.1:5021/favicon.ico"}}},
+        {"id": 7, "result": {}},
+    ]
+    probleme, sonstige = mc._cdp_findings(events)
+    assert probleme[0] == ("Uncaught: TypeError: x is undefined", "http://127.0.0.1:5021/static/app.js", 3)
+    assert probleme[1] == ("kaputt", "http://127.0.0.1:5021/static/app.js", 9)
+    assert "fehlt.css" in probleme[2][0]
+    assert len(probleme) == 3                       # das fehlende favicon zaehlt nicht
+    assert sonstige == [("geladen", "", 0)]
 
 
-def test_konsolen_fehler_bekommt_die_quellzeile():
+def test_browser_check_nennt_die_quellzeile(monkeypatch):
     # Real beobachtet: "app.js Zeile 416" -- und ohne die Zeile daneben wurde
     # der falsche Knopf verdaechtigt.
     os.mkdir("static")
     with open("static/app.js", "w") as f:
         f.write("const els = {};\n\nels.btnEmptyAction.addEventListener('click', f);\n")
-    probleme, sonstige = mc._parse_console(_CHROME_LOG)
-    assert len(probleme) == 1 and "Uncaught TypeError" in probleme[0]
-    assert "static/app.js:3: els.btnEmptyAction.addEventListener" in probleme[0]
-    assert len(sonstige) == 1 and sonstige[0].startswith("geladen")
+    _probe(monkeypatch, text="Personen werden geladen…", probleme=[
+        ("Uncaught: TypeError: Cannot read properties of undefined",
+         "http://127.0.0.1:5021/static/app.js", 3)])
+    mc.UI_DIRTY = True
+    ok, msg = mc.do_browser_check({"url": "http://127.0.0.1:5021/"})
+    assert not ok and "Befunde: 1" in msg
+    assert "static/app.js:3: els.btnEmptyAction.addEventListener" in msg
+    assert "Personen werden geladen" in msg
+    assert mc.UI_DIRTY is True                       # Befund: der Check gilt nicht als bestanden
 
 
-def test_browser_check_laedt_nur_lokales():
-    ok, msg = mc.do_browser_check({"url": "https://example.org/"})
-    assert not ok and "ABGELEHNT" in msg
-    ok, msg = mc.do_browser_check({"url": "ftp://127.0.0.1/"})
-    assert not ok and "ABGELEHNT" in msg
-    ok, msg = mc.do_browser_check({"path": "../draussen.html"})
-    assert not ok
-    ok, msg = mc.do_browser_check({})
-    assert not ok and "braucht" in msg
-
-
-def _fake_browser(monkeypatch, dom, log):
-    class R:
-        stdout, stderr, returncode = dom, log, 0
-    aufrufe = []
-    monkeypatch.setattr(mc, "_find_browser", lambda: "/fake/browser")
-    monkeypatch.setattr(mc.subprocess, "run", lambda cmd, **kw: aufrufe.append(cmd) or R())
-    return aufrufe
-
-
-def test_browser_check_meldet_konsolen_fehler(monkeypatch):
-    aufrufe = _fake_browser(monkeypatch, "<html><body><p>Personen werden geladen…</p></body></html>", _CHROME_LOG)
+def test_browser_check_meldet_angezeigte_hidden_elemente(monkeypatch):
+    # Real beobachtet (Muse Glimmer): Lade-, Fehler- und Leerzustand trugen
+    # hidden, das Stylesheet zeigte alle drei trotzdem -- Konsole fehlerfrei.
+    _probe(monkeypatch, hidden_shown=["div#loadingState.state", "div#errorState.state"])
     mc.UI_DIRTY = True
     ok, msg = mc.do_browser_check({"url": "http://127.0.0.1:5021/"})
     assert not ok
-    assert "Konsole: 1 Fehler" in msg and "Uncaught TypeError" in msg
-    assert "Personen werden geladen" in msg
-    assert mc.UI_DIRTY is True                       # Fehler: der Check gilt nicht als bestanden
-    assert aufrufe and aufrufe[0][-1] == "http://127.0.0.1:5021/" and "--dump-dom" in aufrufe[0]
+    assert "2 Element(e) tragen das Attribut hidden" in msg and "div#errorState.state" in msg
+    assert "[hidden] { display: none !important; }" in msg
+    assert mc.UI_DIRTY is True
 
 
-def test_browser_check_ohne_fehler_gilt_als_geprueft(monkeypatch):
-    _fake_browser(monkeypatch, "<html><head><title>T</title></head><body><p>Mara</p></body></html>", "")
+def test_browser_check_ohne_befund_gilt_als_geprueft(monkeypatch):
+    aufrufe = _probe(monkeypatch, overflow_x=40, sonstige=[("geladen", "", 0)])
     mc.UI_DIRTY = True
     ok, msg = mc.do_browser_check({"url": "http://localhost:5021/"})
-    assert ok and "Konsole: keine Fehler" in msg and "Mara" in msg
+    assert ok and "Befunde: keine" in msg and "Sichtbarer Text: Mara" in msg
+    assert "40 px breiter" in msg and "geladen" in msg
     assert mc.UI_DIRTY is False
+    assert aufrufe == ["http://localhost:5021/"]
 
 
 def test_browser_check_seite_nicht_erreichbar(monkeypatch):
-    _fake_browser(monkeypatch, "", "ERROR net::ERR_CONNECTION_REFUSED")
+    _probe(monkeypatch, error="nicht erreichbar (net::ERR_CONNECTION_REFUSED)")
     ok, msg = mc.do_browser_check({"url": "http://127.0.0.1:5999/"})
-    assert not ok and "nicht erreichbar" in msg
+    assert not ok and "nicht erreichbar" in msg and "background" in msg
+
+
+def test_browser_check_laedt_nur_lokales(monkeypatch):
+    aufrufe = _probe(monkeypatch)
+    for args in ({"url": "https://example.org/"}, {"url": "ftp://127.0.0.1/"},
+                 {"path": "../draussen.html"}, {"url": "file:///etc/hosts"}, {}):
+        ok, msg = mc.do_browser_check(args)
+        assert not ok, args
+    assert aufrufe == []
 
 
 def test_browser_check_ohne_browser(monkeypatch):
@@ -2396,6 +2413,24 @@ def test_browser_check_ohne_browser(monkeypatch):
     ok, msg = mc.do_browser_check({"url": "http://127.0.0.1:5021/"})
     assert not ok and "Kein Chromium-artiger Browser" in msg
     assert mc.UI_DIRTY is False                      # dann kann er nicht verlangt werden
+
+
+@pytest.mark.skipif(not mc._find_browser(), reason="kein Chromium-artiger Browser installiert")
+def test_browser_check_mit_echtem_browser():
+    with open("seite.html", "w", encoding="utf-8") as f:
+        f.write('<!doctype html><title>Echt</title><style>.zustand{display:grid}</style>'
+                '<h1>Liste</h1><div class="zustand" hidden>Fehler beim Laden</div>'
+                '<p hidden>wirklich weg</p><script src="seite.js"></script>')
+    with open("seite.js", "w", encoding="utf-8") as f:
+        f.write("const els = {};\nels.knopf.addEventListener('click', () => {});\n")
+    ok, msg = mc.do_browser_check({"path": "seite.html"})
+    assert not ok, msg
+    assert "Titel: Echt" in msg
+    assert "seite.js:2: els.knopf.addEventListener" in msg          # JavaScript-Fehler mit Quellzeile
+    assert "1 Element(e) tragen das Attribut hidden" in msg and "div.zustand" in msg
+    assert "Fehler beim Laden" in msg and "wirklich weg" not in msg  # nur wirklich Sichtbares
+    assert os.path.isfile(os.path.join(".mc-runtime", "browser", "letzter-check.png"))
+    assert not os.path.exists(os.path.join(".mc-runtime", "browser", "profil"))
 
 
 _HTML_SCHREIBEN = ('```action\n{"action":"write_file","path":"index.html"}\n```\n'
@@ -2410,16 +2445,9 @@ def _check_lauf(monkeypatch, antworten, browser=True):
     monkeypatch.setattr(mc, "GIT_ROLLBACK", False)
     monkeypatch.setattr(mc, "AUTO_YES", True)
     monkeypatch.setattr(mc, "LAST_REASONING_CHARS", 0)
-    monkeypatch.setattr(mc, "_find_browser", lambda: "/fake/browser" if browser else "")
-    echtes_run = mc.subprocess.run
-
-    class R:
-        stdout, stderr, returncode = "<html><head><title>T</title></head><body><p>Hallo</p></body></html>", "", 0
-
-    def run(cmd, **kw):
-        return R() if cmd and cmd[0] == "/fake/browser" else echtes_run(cmd, **kw)
-
-    monkeypatch.setattr(mc.subprocess, "run", run)
+    _probe(monkeypatch, text="Hallo")
+    if not browser:
+        monkeypatch.setattr(mc, "_find_browser", lambda: "")
     folge = iter(antworten)
     monkeypatch.setattr(mc, "chat_stream", lambda messages, model: next(folge, "Uebergabe."))
     messages = [{"role": "system", "content": "sys"}, {"role": "user", "content": "aufgabe"}]
