@@ -370,9 +370,10 @@ python3 mc.py --check --plan --max-steps 60 "Erstelle ... und pruefe es wirklich
   `.js`, `.jsx`, `.ts`, `.tsx`, `.vue`, `.svelte`), verlangt `mc` vor dem
   `finish` einen fehlerfreien `browser_check` (höchstens zwei Nachfragen).
   Die Aktion lädt eine **lokale** Seite in einem Headless-Browser (Chrome,
-  Chromium, Edge oder Brave) und meldet Konsolen-Fehler samt Quellzeile, nicht
-  geladene Dateien und den Text, der nach dem Ausführen des JavaScripts
-  sichtbar ist; ein Bildschirmfoto landet unter
+  Chromium, Edge oder Brave) und meldet JavaScript-Fehler samt Quellzeile,
+  nicht geladene Dateien, den Text, der wirklich sichtbar ist, und Elemente,
+  die als `hidden` markiert sind, aber trotzdem angezeigt werden (das
+  Stylesheet überschreibt `hidden`); ein Bildschirmfoto landet unter
   `.mc-runtime/browser/letzter-check.png`. Ohne installierten Browser entfällt
   die Forderung; `MC_BROWSER=<pfad>` nennt einen, `MC_BROWSER=0` schaltet ab.
 
@@ -868,8 +869,15 @@ CRUD-Auftrag, dasselbe lokale Modell (`Inkling-2-Mini-4bit`), je ein Lauf:
 Der Skill allein reichte nicht: Der Lauf lief ins Schrittlimit und die Seite
 blieb im Browser bei „Personen werden geladen…“ stehen, obwohl die API-Abnahme
 bestand. Erst mit dem Browser-Check (siehe `--check`) fand und behob das
-Modell den JavaScript-Fehler selbst. Der Skill muss im Projekt unter
-`mc_skills/` oder global unter `~/.mc/skills/` liegen.
+Modell den JavaScript-Fehler selbst. `Muse-Glimmer-1.5-30B` baute mit demselben
+Aufruf eine App ohne JavaScript-Fehler, zeigte aber Lade-, Fehler- und
+Leerzustand gleichzeitig an; auch das meldet der Browser-Check, und das Modell
+behob es in einem Folgelauf mit einer CSS-Regel:
+
+![CRUD-App von Muse Glimmer mit Design-Skill](docs/screenshots/design-muse-mit-skill.png)
+
+Der Skill muss im Projekt unter `mc_skills/` oder global unter
+`~/.mc/skills/` liegen.
 
 **Einstellungen & Profile in der Sitzung:**
 

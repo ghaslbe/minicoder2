@@ -8192,9 +8192,8 @@ daneben ist eine Einladung zum Verlesen, fuer Menschen wie fuer Modelle.
 **Versuch 2: `mc.py` schaut selbst in den Browser.** Neu: die Aktion
 `browser_check`. Sie laedt eine lokale Seite in einem Headless-Browser
 (Chrome, Chromium, Edge, Brave) und gibt zurueck, was `curl` nicht sieht:
-Konsolen-Fehler samt Quellzeile, nicht geladene Dateien und den Text, der nach
-dem Ausfuehren des JavaScripts sichtbar ist (ohne per `hidden`, geschlossenem
-`<dialog>` oder `display:none` Verstecktes). Ein Bildschirmfoto landet unter
+JavaScript-Fehler samt Quellzeile, nicht geladene Dateien und den Text, der
+wirklich sichtbar ist. Ein Bildschirmfoto landet unter
 `.mc-runtime/browser/`. Im Check-Modus verlangt `mc.py` einen fehlerfreien
 `browser_check` vor dem `finish`, sobald Oberflaechen-Dateien geaendert wurden;
 ohne installierten Browser entfaellt das. Geladen werden nur `127.0.0.1`,
@@ -8227,9 +8226,36 @@ lauschte er weiter. **Fix:** als eigener Prozess gilt jetzt die ganze
 Prozessgruppe eines Starts -- fuer den Kill-Schutz wie fuer das Aufraeumen am
 Ende.
 
-Tests: 365 -> 375 gruen. Noch nicht gebaut: das Bildschirmfoto dem Modell als
-Bild zurueckzugeben. Inkling meldet in `/v1/models` Bildeingabe; ob es damit
-Gestaltungsfehler erkennt, die keinen Konsolen-Fehler werfen, ist offen.
+**Und Muse Glimmer?** Derselbe Aufruf mit `/design`, jetzt von Anfang an
+mit Browser-Check: sauberer `finish` nach 254 Sekunden und 40 Schritten,
+Abnahme 8/8 · 3/3, drei `browser_check`-Aufrufe ohne Befund -- und im Browser
+standen Ladeanzeige, "Personen konnten nicht geladen werden" und Leerzustand
+gleichzeitig auf der Seite, ueber der korrekt gefuellten Tabelle. Alle drei
+Bloecke trugen das Attribut `hidden`; das Stylesheet setzte auf ihre Klasse
+`display: grid`, und die Klassen-Regel gewinnt gegen `hidden`. Keine
+Konsolen-Meldung, korrektes Markup. Die erste Fassung des Checks las Text und
+Konsole aus der Kommandozeilen-Ausgabe des Browsers und hielt Elemente mit
+`hidden` fuer unsichtbar -- sie sah also genau das nicht.
+
+**Fix:** `browser_check` steuert den Browser jetzt ueber das DevTools-Protokoll
+(ein kleiner WebSocket-Client aus der Standardbibliothek) und fragt ihn selbst:
+`innerText` fuer den sichtbaren Text, dazu jedes Element mit `hidden`, das
+trotzdem eine berechnete Anzeige hat. Auf Muses App: "5 Element(e) tragen das
+Attribut hidden, werden aber ANGEZEIGT", mit Elementnamen und Abhilfe. Der
+Folgelauf ("pruefe die Oberflaeche mit browser_check und behebe, was er
+meldet") endete nach 55 Sekunden sauber: ein Befund, eine Zeile CSS
+(`[hidden] { display: none !important; }`), zweiter Check ohne Befund.
+
+![CRUD-App von Muse Glimmer mit Design-Skill](docs/screenshots/design-muse-mit-skill.png)
+
+Zwei Modelle, zwei verschiedene Fehler, die beide an der curl-Abnahme
+vorbeigingen -- und einer davon auch an der ersten Fassung des Browser-Checks.
+
+Tests: 365 -> 376 gruen, darunter einer mit echtem Browser. Noch nicht gebaut:
+das Bildschirmfoto dem Modell als Bild zurueckzugeben. Beide Modelle melden in
+`/v1/models` Bildeingabe; ob sie damit Gestaltungsfehler erkennen, die weder
+einen Konsolen-Fehler noch ein faelschlich sichtbares Element erzeugen, ist
+offen.
 
 ### Was offen bleibt
 
