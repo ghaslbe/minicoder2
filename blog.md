@@ -8121,6 +8121,40 @@ Auftrag kompakt; der komplette Durchlauf (`--yes --yes-all-steps --check`,
   Node-Tests laufen zwei, `test_vibelove_chat.cjs` und
   `test_vibelove_templates.cjs` brechen ohne das Modul `playwright` ab.
 
+### Nachtrag: drei Aenderungen aus dem Chat-Test
+
+Fuer das README entstanden Bilder aus echten Chat-Sitzungen (`mc.py` ohne
+Aufgabe gestartet, Inkling ueber Splash). Dabei und beim Nachlesen der
+Qwen4-Logs fielen drei Dinge auf, die jetzt geaendert sind.
+
+1. **Abschluss-Nachfragen zaehlen nicht mehr gegen das Schrittlimit.** Das
+   Limit gibt es, weil Modelle frueher in Schleifen liefen -- das bleibt so.
+   Der zweite Qwen4-Lauf zeigte aber die Kehrseite. Real beobachtet:
+   Budget-Hinweis vor Schritt 36, `finish` in Schritt 38, Diff-Selbstreview
+   lehnt einmal ab, Schritt 39 bessert `api_persons.py` nach, Schritt 40
+   prueft per `py_compile` -- "Schrittlimit (40) erreicht". Die App war
+   fertig und bestand die Abnahme; gescheitert ist der Lauf an einer
+   Nachfrage, die `mc.py` selbst gestellt hat. **Fix:** jede der einmaligen
+   Nachfragen (Check, Plan, Notizen, Diff-Review) verlaengert das Limit um
+   `MC_FINISH_GRACE_STEPS` Schritte (Default 3). Es gibt hoechstens vier
+   davon je Aufgabe, die Zugabe ist also auf 12 Schritte begrenzt; wer danach
+   weiter im Kreis laeuft, wird wie bisher gestoppt. Gegenprobe mit Inkling
+   und `--max-steps 5`: Notizen-Nachfrage in Schritt 4, Diff-Selbstreview in
+   Schritt 5, sauberer `finish` in Schritt 6. Ob Qwen4 damit den
+   CRUD-Benchmark sauber beendet, ist noch nicht nachgemessen.
+2. **`[Request-Diagnose]` steht nur noch im Log.** Die JSON-Zeile erschien
+   nach jedem Request auch auf dem Terminal, im Chat vier Zeilen zwischen je
+   zwei Schritten. Sie geht weiter in `mc_run.log`, aufs Terminal nur mit
+   `--verbose`.
+3. **`mc.py` zeigt dem Modell seine eigenen Dateien nicht mehr.** Real
+   beobachtet im leeren Demo-Ordner: Schritt 1 listet das Verzeichnis,
+   Schritt 2 liest `.gitignore` und `mc_run.log` -- das Protokoll des eigenen
+   Laufs, 2755 Zeichen. `list_dir` und der Projektueberblick lassen
+   `mc_run.log`, `mc_verlauf.json` und `.mc-runtime/` jetzt weg; im
+   Wiederholungslauf las das Modell nur noch `.gitignore`.
+
+Tests: 359 -> 365 gruen.
+
 ### Was offen bleibt
 
 - **Schrittlimit.** 40 ist fuer Qwen4 zu knapp; ob ein hoeheres Limit die

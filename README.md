@@ -43,7 +43,8 @@ benutzerspezifische Tool-Konfigurationen unsichtbar machen.
 **Das ist keine Sandbox:** Skripte, Unterprozesse, verschleierte Befehle und
 gleichzeitige Dateiaenderungen koennen diese Schutzmassnahmen umgehen.
 
-Jeder mc-Chat-Request schreibt eine `[Request-Diagnose]`-JSON-Zeile ins Log:
+Jeder mc-Chat-Request schreibt eine `[Request-Diagnose]`-JSON-Zeile ins Log
+(`mc_run.log`; aufs Terminal kommt sie nur mit `--verbose`):
 Request-ID, Gesamtdauer, erstes Datenereignis, erstes Reasoning, erste Antwort
 (inklusive Tool-Aufruf), laengste Datenpause und vom Anbieter gemeldete Tokens.
 `answer_tokens` sind Completion minus Reasoning, `cache_fraction` ist der
@@ -228,8 +229,7 @@ Tests, kein Packaging“).
 
 Die Bilder stammen aus echten Sitzungen gegen ein lokales Modell
 (`Inkling-2-Mini-4bit` über Splash), aufgezeichnet in einem Pseudo-Terminal
-und als Bild gerendert. Die Zeilen `[Request-Diagnose]` erscheinen bei nativen
-Tool-Aufrufen nach jedem Request.
+und als Bild gerendert.
 
 ### `mc` getrennt vom Projekt betreiben (empfohlen)
 
@@ -478,7 +478,7 @@ lästig), stehen die Einstellungen einmal in `~/.mc.json` — danach reicht
 Unterstützte Schlüssel: `base_url`, `model`, `api_key`, `headers` (Objekt oder
 String), `proxy`, `ca_bundle`, `check`, `fence`, `verbose`, `max_steps`,
 `keep_context`, `tool_mode`, `context_length`, `frequency_penalty`,
-`max_tokens_per_call`, `max_tokens_growth`. Ein anderer Ort geht per `MC_CONFIG=<pfad>`. **Rangfolge
+`max_tokens_per_call`, `max_tokens_growth`, `finish_grace_steps`. Ein anderer Ort geht per `MC_CONFIG=<pfad>`. **Rangfolge
 überall: CLI-Flag > Env-Variable > Konfig-Datei > eingebauter Default.**
 
 ### Umgebungsvariablen
@@ -494,6 +494,7 @@ String), `proxy`, `ca_bundle`, `check`, `fence`, `verbose`, `max_steps`,
 | `MC_CA_BUNDLE`  | *(leer)*                    | Pfad zu eigenem CA-Zertifikat          |
 | `MC_VERBOSE`    | *(leer)*                    | `1` = passive Statuszeilen einschalten |
 | `MC_MAX_STEPS`  | `40`                        | Max. Agenten-Schritte pro Aufgabe      |
+| `MC_FINISH_GRACE_STEPS` | `3`                 | Zugabe aufs Schrittlimit je Abschluss-Nachfrage (Check, Plan, Notizen, Diff-Review); `0` = keine |
 | `MC_KEEP_CONTEXT` | `3`                       | Letzte N Schritte voll im Kontext (Beschneidung) |
 | `MC_FENCE`      | `1` (an)                    | `0` = Fence-Modus abschalten (JSON-Strings) |
 | `MC_TOOL_MODE`  | `text`                      | `native` = strukturierte Tool-Aufrufe statt Action-Fences |
@@ -576,6 +577,11 @@ export MC_HEADERS="X-Trace-Id: abc123; X-App: minicoder"
 | `ask`         | `{"action":"ask","question":"..."}`                           | fragt     |
 | `run`         | `{"action":"run","command":"...","background":false,"timeout":120}` | **ja** |
 | `finish`      | `{"action":"finish","summary":"..."}`                         | —         |
+
+`list_dir` und der Projektüberblick beim Start zeigen die eigenen Dateien von
+`mc` nicht (`mc_run.log`, `mc_verlauf.json`, `.mc-runtime/`): Sie sind Zubehör,
+kein Projektbestand. Mit `read_file` bleiben sie lesbar, wenn ausdrücklich
+danach gefragt wird.
 
 `run` akzeptiert zwei optionale Felder: `"background":true` startet einen
 Dauerläufer (Dev-Server o. ä.) nicht-blockierend im Hintergrund — alle so
@@ -1326,7 +1332,11 @@ manuellen `git init` vorher.
   `rm -rf /` bzw. `~`, `dd ... of=/dev/`, `shutdown`/`reboot`, `mkfs`)
   **und Windows** (`del /s`, `rmdir /s`, `format c:`, `reg delete`,
   `diskpart`) — auch mit `--yes`.
-- Schrittlimit pro Aufgabe (Default **40**, via `--max-steps` / `MC_MAX_STEPS`).
+- Schrittlimit pro Aufgabe (Default **40**, via `--max-steps` / `MC_MAX_STEPS`)
+  als Schutz vor Endlosschleifen. Die einmaligen Abschluss-Nachfragen von `mc`
+  selbst (Check, Plan, Notizen, Diff-Review) zählen nicht dagegen: jede
+  verlängert das Limit um `MC_FINISH_GRACE_STEPS` Schritte (Default 3). Es gibt
+  höchstens vier davon je Aufgabe, die Zugabe ist also auf 12 Schritte begrenzt.
 - **120 s** Timeout pro Shell-Kommando (bis **300 s** einstellbar über
   `"timeout"` in der `run`-Aktion); Dauerläufer gehören mit
   `"background":true` gestartet, damit sie den Agenten nicht blockieren.
