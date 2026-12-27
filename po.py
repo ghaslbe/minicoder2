@@ -1,4 +1,4 @@
-"""po.py -- Product-Owner-Miniagent zwischen vibelove und mc.py.
+"""po.py -- Product-Owner-Miniagent vor mc.py.
 
 Nimmt einen knappen Nutzer-Wunsch entgegen und wandelt ihn in eine
 ausformulierte, kreative Aufgabenbeschreibung fuer mc.py um -- ODER stellt
@@ -209,13 +209,13 @@ def _extra_headers():
     return out
 
 
-_PROJEKT = ""       # setzt main(); als Bibliothek (vibelove) zaehlt po.py nicht mit
+_PROJEKT = ""       # setzt main(); als Bibliothek eingebunden zaehlt po.py nicht mit
 
 
 def _call_llm(messages, base_url, model, api_key, timeout=600, max_tokens=None,
-              _token_field="max_tokens", think=True, on_event=None):
+              _token_field="max_tokens", think=True):
     url = f"{base_url.rstrip('/')}/chat/completions"
-    payload = {"model": model, "messages": messages, "stream": on_event is not None}
+    payload = {"model": model, "messages": messages, "stream": False}
     if max_tokens is not None:
         payload[_token_field] = max_tokens
     if not think:
@@ -234,15 +234,11 @@ def _call_llm(messages, base_url, model, api_key, timeout=600, max_tokens=None,
     req = urllib.request.Request(url, data=data, headers=headers, method="POST")
     begonnen = time.monotonic()
     try:
-        if on_event:
-            on_event({'type': 'phase', 'phase': 'waiting'})
         with urllib.request.urlopen(req, timeout=timeout) as resp:
-            if on_event and 'text/event-stream' in resp.headers.get('Content-Type', ''):
-                return _read_stream(resp, on_event)
             obj = json.loads(resp.read().decode("utf-8", "replace"))
     except urllib.error.HTTPError as e:
-        raw = e.read()  # NUR einmal lesbar -- Aufrufer (refine()/evaluate())
-                        # erwarten ihrerseits e.read(), deshalb unten bei
+        raw = e.read()  # NUR einmal lesbar -- Aufrufer (refine())
+                        # erwartet seinerseits e.read(), deshalb unten bei
                         # Nicht-Treffer ein NEUES HTTPError mit demselben,
                         # wieder lesbarem Body weiterreichen statt e erneut zu werfen.
         body = raw.decode("utf-8", "replace")
@@ -254,7 +250,7 @@ def _call_llm(messages, base_url, model, api_key, timeout=600, max_tokens=None,
                 and "max_completion_tokens" in body):
             return _call_llm(messages, base_url, model, api_key, timeout=timeout,
                              max_tokens=max_tokens, _token_field="max_completion_tokens",
-                             think=think, on_event=on_event)
+                             think=think)
         raise urllib.error.HTTPError(e.url, e.code, e.msg, e.headers, io.BytesIO(raw)) from e
     if _PROJEKT and isinstance(obj.get("usage"), dict):
         try:
@@ -265,59 +261,10 @@ def _call_llm(messages, base_url, model, api_key, timeout=600, max_tokens=None,
     return obj["choices"][0]["message"]["content"]
 
 
-def _read_stream(response, on_event):
-    parts, size, reasoning = [], 0, 0
-    finish = None
-    event_lines = []
-
-    def consume(lines):
-        nonlocal size, reasoning, finish
-        data = '\n'.join(lines)
-        if not data or data == '[DONE]':
-            return
-        obj = json.loads(data)
-        if obj.get('error'):
-            raise ValueError('Modell-Stream meldet einen Fehler: ' + str(obj['error'])[:400])
-        choices = obj.get('choices') or []
-        if not choices:
-            return
-        choice = choices[0]
-        finish = choice.get('finish_reason') or finish
-        delta = choice.get('delta') or {}
-        thought = delta.get('reasoning_content') or delta.get('reasoning') or ''
-        if thought or delta.get('reasoning_details'):
-            reasoning += len(thought)
-            on_event({'type': 'phase', 'phase': 'reasoning', 'reasoning_chars': reasoning})
-        token = delta.get('content') or ''
-        if token:
-            size += len(token)
-            if size > 1000000:
-                raise ValueError('PO-Antwort zu gross; Generierung abgebrochen.')
-            parts.append(token)
-            on_event({'type': 'delta', 'text': token})
-
-    for raw in response:
-        line = raw.decode('utf-8', 'replace').rstrip('\r\n')
-        if not line:
-            if '\n'.join(event_lines) == '[DONE]':
-                event_lines = []
-                break
-            consume(event_lines)
-            event_lines = []
-        elif line.startswith('data:'):
-            event_lines.append(line[5:].lstrip())
-    consume(event_lines)
-    if finish == 'length':
-        raise ValueError('PO-Antwort am Token-Limit abgeschnitten. Teilantwort bleibt sichtbar; Tokenbudget pruefen.')
-    if finish not in ('stop', 'end_turn'):
-        raise ValueError('PO-Stream ohne vollstaendigen Abschluss beendet. Teilantwort bleibt erhalten.')
-    return ''.join(parts)
-
-
-def refine(user_message, project_context, history, base_url, model, api_key, max_tokens=None, think=True, on_event=None):
+def refine(user_message, project_context, history, base_url, model, api_key, max_tokens=None, think=True):
     """Fuehrt EINEN Schritt des Produktdialogs aus.
     'history' ist die bisherige [{role, content}, ...]-Liste (ohne
-    System-Prompt, wird von vibelove zwischen Aufrufen gehalten).
+    System-Prompt, haelt der Aufrufer).
     Gibt (decision, neue_history) zurueck, decision ist eines von:
       {'type': 'question', 'question': str, 'options': [str, ...], 'raw': str}
       {'type': 'spec', 'summary': str, 'instruction': str, 'raw': str}
@@ -333,8 +280,7 @@ def refine(user_message, project_context, history, base_url, model, api_key, max
     messages.extend(history)
 
     try:
-        options = {'on_event': on_event} if on_event else {}
-        reply = _call_llm(messages, base_url, model, api_key, max_tokens=max_tokens, think=think, **options)
+        reply = _call_llm(messages, base_url, model, api_key, max_tokens=max_tokens, think=think)
     except urllib.error.HTTPError as e:
         body = e.read().decode("utf-8", "replace")[:500]
         return {"type": "error", "error": f"HTTP {e.code} vom Endpoint: {body}",
@@ -410,7 +356,7 @@ def refine(user_message, project_context, history, base_url, model, api_key, max
             "raw": reply, "retryable": True}, history
 
 
-def refine_retrying(user_message, project_context, history, base_url, model, api_key, attempts=3, max_tokens=None, think=True, on_event=None):
+def refine_retrying(user_message, project_context, history, base_url, model, api_key, attempts=3, max_tokens=None, think=True):
     """Wie refine(), aber wiederholt automatisch bei RETRYABLE Fehlern
     (kaputtes Protokoll-Format -- bei einem kleinen Modell mit mehrteiliger
     strukturierter Ausgabe ein erwartbarer gelegentlicher Aussetzer, kein
@@ -419,124 +365,13 @@ def refine_retrying(user_message, project_context, history, base_url, model, api
     Versuchen typischerweise nicht und sollen nicht mehrfach denselben
     vermutlich falsch konfigurierten Endpunkt treffen."""
     last = None
-    for attempt in range(attempts):
-        options = {'on_event': on_event} if on_event else {}
-        if on_event:
-            on_event({'type': 'attempt', 'attempt': attempt + 1})
+    for _ in range(attempts):
         decision, new_history = refine(user_message, project_context, history,
-                                        base_url, model, api_key, max_tokens=max_tokens, think=think, **options)
+                                        base_url, model, api_key, max_tokens=max_tokens, think=think)
         if decision["type"] != "error" or not decision.get("retryable"):
             return decision, new_history
         last = (decision, new_history)
     return last
-
-
-EVALUATOR_SYSTEM_PROMPT = """You are a strict but fair QA reviewer checking a just-built
-result against a FIXED list of acceptance criteria. You do NOT invent new
-requirements beyond what is listed -- judging on anything not in the
-criteria list is out of scope and must not affect your verdict.
-
-You see the project's current files/notes and the tail of the coding
-agent's own build/test output (e.g. curl tests it ran, build commands it
-executed). You have NO way to click, run, or visually inspect anything
-yourself.
-
-For EACH criterion, decide exactly one of:
-- PASS: clearly satisfied based on what you can see (a file/route exists,
-  a build/test in the output succeeded, an endpoint returned the expected
-  status).
-- FAIL: clearly NOT satisfied based on concrete evidence you can see
-  (missing file, a failing build/test, wrong status code, code that
-  obviously cannot do what the criterion asks).
-- UNVERIFIED: you cannot tell from files/logs alone, AND NOTHING in the
-  output suggests it was even attempted or that it is broken -- e.g. a
-  criterion that genuinely needs actual clicking/playing in a browser, and
-  the coding agent never tried any automated check for it. Do NOT guess
-  PASS or FAIL for these -- an honest UNVERIFIED is far better than a
-  guess.
-
-IMPORTANT distinction: UNVERIFIED is for things nobody could check with
-the tools available -- it is NOT a safe fallback for something the coding
-agent itself tried to test and failed at. If the output shows a test
-script, harness, or verification attempt for a criterion that crashed,
-errored out, or stopped partway through, that is real (if partial)
-evidence of a problem -- treat it as FAIL for that criterion (name the
-crashed/incomplete test as your evidence), not as UNVERIFIED. Reserve
-UNVERIFIED strictly for criteria with NO verification attempt visible at
-all in the output.
-
-Always reply in German, with a short line of reasoning first, then exactly
-these fenced blocks:
-```decision
-{"status": "PASS"}
-```
-(status is "PASS" only if EVERY criterion is PASS or UNVERIFIED -- ANY
-single FAIL makes the overall status "FAIL". UNVERIFIED criteria never by
-themselves cause FAIL.)
-```criteria
-<one line per criterion, format "<Nummer>. [PASS|FAIL|UNVERIFIED] <kurze
-Begruendung/Evidenz>", German, plain text>
-```
-```feedback
-<ONLY meaningful if status is FAIL: concrete, actionable instructions for
-the coding agent describing exactly what to fix, referencing the failing
-criteria by number. Leave this block EMPTY (just the fence, no text) if
-status is PASS.>
-```"""
-
-EVAL_CRITERIA_RE = re.compile(r"```criteria\s*\n?(.*?)```", re.DOTALL)
-EVAL_FEEDBACK_RE = re.compile(r"```feedback\s*\n?(.*?)```", re.DOTALL)
-
-
-def evaluate(acceptance, project_context, build_output, base_url, model, api_key, max_tokens=None, think=True):
-    """Prueft ein fertig gebautes Ergebnis gegen die vom Product Owner
-    festgelegten Akzeptanzkriterien -- unabhaengig von mc.py's eigener
-    Check-Nachfrage, die nur generisch fragt "hast du wirklich getestet",
-    nicht anhand konkreter, vorher fixierter Kriterien. Bekommt NUR die
-    Kriterien + einen Projekt-Snapshot + den Build-Output, erfindet keine
-    eigenen Anforderungen (derselbe Scope-Schutz wie beim PO: nur pruefen,
-    nicht neu spezifizieren -- s. EVALUATOR_SYSTEM_PROMPT).
-
-    Gibt ein Dict zurueck:
-      {'status': 'PASS'|'FAIL', 'criteria': str, 'feedback': str, 'raw': str}
-      oder bei einem Protokoll-/Netzwerkfehler:
-      {'status': 'error', 'error': str, 'raw': str}
-    Absichtlich OHNE automatisches Retry (anders als refine_retrying) --
-    der Aufrufer (vibelove) steckt bereits in einer eigenen Iterations-
-    schleife; ein Evaluator-Fehler soll dort als "nicht pruefbar" behandelt
-    werden, nicht den Build-Fortschritt blockieren."""
-    messages = [
-        {"role": "system", "content": EVALUATOR_SYSTEM_PROMPT},
-        {"role": "user", "content":
-            "ACCEPTANCE CRITERIA:\n" + acceptance
-            + "\n\nPROJECT STATE:\n" + project_context
-            + "\n\nBUILD/TEST OUTPUT (tail):\n" + build_output[-6000:]}
-    ]
-    try:
-        reply = _call_llm(messages, base_url, model, api_key, max_tokens=max_tokens, think=think)
-    except urllib.error.HTTPError as e:
-        body = e.read().decode("utf-8", "replace")[:500]
-        return {"status": "error", "error": f"HTTP {e.code} vom Endpoint: {body}", "raw": ""}
-    except Exception as e:
-        return {"status": "error", "error": str(e), "raw": ""}
-
-    dm = DECISION_RE.search(reply)
-    cm = EVAL_CRITERIA_RE.search(reply)
-    if not dm or not cm:
-        return {"status": "error",
-                "error": "Kein ```decision-/```criteria-Block gefunden.", "raw": reply}
-    try:
-        status = json.loads(dm.group(1)).get("status")
-    except json.JSONDecodeError:
-        return {"status": "error", "error": "Ungueltiges JSON im decision-Block.", "raw": reply}
-    if status not in ("PASS", "FAIL"):
-        return {"status": "error", "error": f"Unbekannter Status '{status}'.", "raw": reply}
-    fm = EVAL_FEEDBACK_RE.search(reply)
-    feedback = fm.group(1).strip() if fm else ""
-    if status == "FAIL" and not feedback:
-        return {"status": "error", "error": "FAIL-Status ohne feedback-Block.", "raw": reply}
-    return {"status": status, "criteria": cm.group(1).strip(),
-            "feedback": feedback, "raw": reply}
 
 
 NOTES_MAX_CHARS = 8000
@@ -552,9 +387,7 @@ def _notes_excerpt(text, limit=NOTES_MAX_CHARS):
 def gather_project_context(project_dir, max_files=200):
     """Kurzer Kontext-Text ueber ein Projektverzeichnis fuer refine() --
     damit Vorschaege am Bestehenden ansetzen statt generisch/losgeloest zu
-    sein (dieselbe Absicht wie mc.py's eigene task_hints()). Genutzt sowohl
-    von vibelove (ueber die aktive Projekt-Instanz) als auch von der
-    eigenstaendigen Kommandozeile weiter unten."""
+    sein (dieselbe Absicht wie mc.py's eigene task_hints())."""
     parts = [f"Projektverzeichnis: {os.path.basename(os.path.abspath(project_dir))} "
              "(Arbeitsverzeichnis des Coding-Agenten -- Pfade in Auftraegen immer "
              "relativ dazu nennen)"]
@@ -630,9 +463,8 @@ def mark_step_done(project_dir, step_num):
 
 
 def ensure_clean_worktree(project_dir):
-    """Committet liegen gebliebene Aenderungen VOR dem naechsten Schritt --
-    dieselbe Logik wie vibelove's stelle_sauberen_arbeitsbaum_sicher()
-    (vibelove/server.py:157): mc.py's eigene Git-Absicherung verlangt einen
+    """Committet liegen gebliebene Aenderungen VOR dem naechsten Schritt:
+    mc.py's eigene Git-Absicherung verlangt einen
     SAUBEREN Arbeitsbaum bei JEDEM Lauf, sonst bleibt GIT_ROLLBACK fuer den
     GESAMTEN Lauf deaktiviert -- bei einer Kette aus mehreren Schritten
     wuerde ein einziger dreckiger Zwischenstand sonst JEDEN nachfolgenden
@@ -763,8 +595,8 @@ def _lies_abnahme(pfad):
 
 def abnahme(wunsch, args, vorher=()):
     """EINE unabhaengige Abnahme: frischer mc.py-Lauf auf einer KOPIE des
-    Projekts, der nur den Wunsch kennt. Anders als evaluate() (liest Dateien
-    und Bau-Protokoll) benutzt er die Anwendung. Real beobachtet: ueber 1000
+    Projekts, der nur den Wunsch kennt. Er liest nicht
+    nur Dateien und Bau-Protokoll, er benutzt die Anwendung. Real beobachtet: ueber 1000
     gruene Tests des Erbauers, und trotzdem fehlte die Haelfte des Gewuenschten."""
     import shutil
     import tempfile

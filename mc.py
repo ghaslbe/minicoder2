@@ -1023,7 +1023,7 @@ def _chat_once(messages, model, tools=None):
                 # Kommentarzeile zurueck, auch wenn die eigentliche Generierung
                 # laengst haengt. Real beobachtet: ein Lauf stand dadurch ~800s
                 # komplett still (keine einzige Meldung), bis ein AEUSSERER
-                # Watchdog (vibelove) den Prozess hart killen musste. Eigener,
+                # Watchdog den Prozess hart killen musste. Eigener,
                 # von echten SSE-Datenereignissen (nicht Keep-Alives) gemessener
                 # Stillstands-Timeout faengt das ab und nutzt die bestehende
                 # Retry-/Fortsetzungs-Logik (ueber NET_ERRORS/TimeoutError).
@@ -6693,8 +6693,8 @@ def git_commit_run(summary, model=None):
     if model:
         # Modell als Trailer im Commit-BODY (nicht im Subject) -- so bleibt
         # die Subject-Zeile (via 'git log --pretty=%s') unveraendert lesbar,
-        # waehrend Aufrufer, die den Body mitlesen (z.B. vibelove's Chat-
-        # Rekonstruktion), nachtraeglich zuordnen koennen, mit welchem
+        # waehrend Aufrufer, die den Body mitlesen (z.B. eine
+        # Oberflaeche), nachtraeglich zuordnen koennen, mit welchem
         # Modell dieser Lauf erzeugt wurde.
         message += f"\n\nModell: {model}"
     rc, out = _git("commit", "-m", message)
