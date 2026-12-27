@@ -70,6 +70,37 @@ def test_normal_commands_allowed(project, command):
     assert not mc._shell_guard(command)
 
 
+def test_punkte_im_pfad_zaehlen_erst_ausserhalb(project):
+    """'cd backend && ../.venv/bin/python app.py' bleibt im Projekt."""
+    (project / "backend" / "tief").mkdir(parents=True)
+    (project / "frontend").mkdir()
+    bindir = project / ".venv" / "bin"
+    bindir.mkdir(parents=True)
+    (bindir.parent / "pyvenv.cfg").write_text("home = test")
+    (bindir / "python").symlink_to(sys.executable)
+    (project / "raus").symlink_to(project.parent)
+    for ok in ("cd backend && ../.venv/bin/python app.py", "cd ./backend/tief && ../../.venv/bin/python -m x",
+               "cd backend && ../.venv/bin/python -m pip install flask", "cd backend && cd .. && ls frontend",
+               "cd backend && cat ../frontend/a.js && ls", "cat backend/../a.txt", "cd $PWD/backend && ls ../frontend"):
+        assert mc._shell_guard(ok) == "", ok
+    for raus in ("cd backend && cat ../../geheim", "cd backend && cd ../..", "cat ../geheim",
+                 "cd backend; cat ../geheim", "(cd backend) && cat ../geheim", "cd backend || cat ../geheim",
+                 "cd backend && ls & cat ../geheim", "! cd backend && cat ../geheim", "cd backend | cat ../geheim",
+                 "cd backend/tief && cd - && cat ../geheim", "cd $X && cat ../geheim", "cd && cat ../geheim",
+                 "pushd backend && popd && cat ../geheim", "builtin cd backend && cat ../geheim",
+                 "eval 'cd ..'", "sh -c 'cd ../ && ls'", "cd raus && cat ../geheim", "cat raus/../geheim",
+                 "cat backend/../../geheim", "cat ../*/geheim", "cat $PWD/../geheim"):
+        assert mc._shell_guard(raus), raus
+
+
+def test_startbefehl_wird_schon_beim_schreiben_geprueft(project):
+    datei = project / "mc-start.json"
+    datei.write_text('{"dienste":[{"name":"web","befehl":"cd ../woanders && ./start","port":5010}]}')
+    assert "web" in mc._start_pruefen()[2] and "ABGELEHNT" in mc._start_pruefen()[2]
+    datei.write_text('{"dienste":[{"name":"web","befehl":"python3 app.py","port":5010}]}')
+    assert mc._start_pruefen()[2] == ""
+
+
 def test_venv_python_symlink_execution_only(project):
     bindir = project / ".venv" / "bin"
     bindir.mkdir(parents=True)

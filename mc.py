@@ -4398,6 +4398,37 @@ def _pid_weg(pid):
     return False
 
 
+def _pfad_mit_punkten(value, orte):
+    """Loest '..' so auf, wie es das Kommando in seinem Ordner sehen wird. ''
+    wenn der Weg aus dem Projekt fuehrt oder nicht feststeht (real beobachtet:
+    'cd backend && ../.venv/bin/python app.py' bleibt im Projekt, wurde aber
+    abgelehnt, und die fertige App liess sich nicht starten)."""
+    if None in orte or not re.fullmatch(r"[\w./@+-]+", value):
+        return ""
+    root, ziele = os.path.realpath(_project_root()), set()
+    for ziel in orte:
+        if value.startswith("/"):
+            ziel = "/"
+        for teil in filter(None, value.split("/")):
+            if teil != "..":
+                ziel = os.path.join(ziel, teil)
+                continue
+            ziel = os.path.dirname(os.path.realpath(ziel))      # wie der Kernel: erst Verweise, dann hoch
+            if ziel != root and not ziel.startswith(root + os.sep):
+                return ""
+        ziele.add(ziel)
+    return ziele.pop() if len(ziele) == 1 else ""
+
+
+def _nach_cd(tokens, i, orte):
+    """Die moeglichen Ordner nach dem cd an Stelle i; None heisst unbekannt."""
+    ziel = _expand_shell_vars(tokens[i + 1]) if i + 1 < len(tokens) else ""
+    allein = (i == 0 or _shell_trenner(tokens[i - 1])) and (i + 2 >= len(tokens) or _shell_trenner(tokens[i + 2]))
+    if tokens[i] != "cd" or not allein or ziel.startswith("-") or not re.fullmatch(r"[\w./@+-]+", ziel):
+        return {None}
+    return {o and os.path.realpath(os.path.join(o, ziel)) for o in orte}
+
+
 def _shell_guard(command):
     """Best-effort checks for visible hazards, NOT a shell security boundary."""
     if not isinstance(command, str) or not command.strip():
@@ -4416,11 +4447,21 @@ def _shell_guard(command):
         return "ABGELEHNT: Shell-Kommando mit unvollstaendigen Anfuehrungszeichen"
     executable = True
     abruf = False       # laeuft gerade ein Kommando, das Adressen abruft?
+    # Ordner, in denen das Kommando gerade stehen kann. Sicher ist ein cd nur in
+    # derselben &&-Kette, danach kommt jeder bisherige Ordner infrage.
+    orte = {os.path.realpath(_project_root())}
+    alle_orte, nach_cd = set(orte), None
     for i, token in enumerate(tokens):
         if _shell_trenner(token):
             executable = True
             abruf = False
+            orte, nach_cd = nach_cd or orte, None
+            if token.strip("\n") != "&&":
+                orte = set(alle_orte)
             continue
+        if token in ("cd", "pushd", "popd"):
+            nach_cd = _nach_cd(tokens, i, orte)
+            alle_orte |= nach_cd
         name = os.path.basename(token).lower()
         if name in HOST_COMMANDS:
             weg = ""
@@ -4475,7 +4516,12 @@ def _shell_guard(command):
             executable = False
             continue
         if re.search(r"(^|[/\\\s'\"])\.\.([/\\]|$)", value):
-            return "ABGELEHNT: '..'-Pfade in Shell-Kommandos; nutze Pfade ab dem Projektverzeichnis"
+            value = _pfad_mit_punkten(value, orte)
+            if not value:
+                return ("ABGELEHNT: '..'-Pfad fuehrt aus dem Projekt oder ist nicht eindeutig; nutze Pfade "
+                        "ab dem Projektverzeichnis oder 'cd <ordner> && ...'")
+            if "=" not in token:
+                tokens[i] = value
         if value not in (os.devnull, "/dev/urandom", "/dev/stdout", "/dev/stderr"):
             path_like = value.startswith(("/", "~", ".")) or os.path.lexists(value) or "/" in value
             # Suchmuster und URL-Pfade sind keine Dateien (real beobachtet:
@@ -6009,23 +6055,30 @@ def _im_netz_offen(port):
         return False
 
 
+def _start_pruefen():
+    """(Dienste, Herkunft, Fehlertext): auch die Startbefehle selbst muessen
+    erlaubt sein, sonst scheitert erst der Klick auf 'App starten'."""
+    dienste, herkunft, fehler = mc_start.lies(_project_root())
+    for d in dienste if not fehler else ():
+        grund = ("sieht destruktiv aus" if DANGEROUS_RUN.search(d["befehl"]) else "") or _shell_guard(d["befehl"])
+        if grund:
+            return dienste, herkunft, f'{herkunft}: "{d["name"]}" laesst sich so nicht starten ({d["befehl"]}): {grund}'
+    return dienste, herkunft, fehler
+
+
 def app_starten():
     """mc.py --start: startet die Dienste des Projekts innerhalb der
     Projektgrenze und haelt sie am Leben, bis abgebrochen wird."""
     if not mc_start:
         print("--start braucht mc_start.py neben mc.py.")
         return 1
-    dienste, herkunft, fehler = mc_start.lies(_project_root())
+    dienste, herkunft, fehler = _start_pruefen()
     if fehler:
         print(f"{C.RED}✗ {fehler}{C.RESET}")
         return 1
     print(f"Startbeschreibung: {herkunft}")
     for d in dienste:
         print(f"{C.YELLOW}» {d['name']}{C.RESET} {C.BOLD}{d['befehl']}{C.RESET}" + (f"  (Port {d['port']})" if d["port"] else ""))
-        grund = ("sieht destruktiv aus" if DANGEROUS_RUN.search(d["befehl"]) else "") or _shell_guard(d["befehl"])
-        if grund:
-            print(f"{C.RED}✗ {d['name']}: {grund}{C.RESET}")
-            return 1
         if d["port"] and _port_offen(d["port"]):
             print(f"{C.RED}✗ Port {d['port']} ist schon belegt. Laeuft die App oder ein anderes "
                   f"Programm dort bereits?{C.RESET}")
@@ -7616,7 +7669,7 @@ def _run_task(messages, model):
                 UI_DIRTY = True
             valed = validate_written(paths)
             if mc_start and not valed and mc_start.DATEI in [os.path.normpath(p) for p in paths]:
-                valed = mc_start.lies(_project_root())[2]
+                valed = _start_pruefen()[2]
             if valed:
                 print(f"{C.RED}⚠ {valed.splitlines()[0]}{C.RESET}")
 
