@@ -2689,3 +2689,94 @@ def test_groessengrenze_waechst_mit_dem_antwort_limit(monkeypatch):
     assert mc._max_tool_chars() == mc.MAX_REPLY_CHARS
     monkeypatch.setattr(mc, "_max_tokens", lambda: 16000)
     assert mc._max_tool_chars() == 80000
+
+
+# ------------------------------ Sehen und Bedienen ------------------------------
+
+def test_bilder_folgen_nach_den_tool_ergebnissen():
+    v = [{"role": "assistant", "content": "", "tool_calls": [{"id": "1"}, {"id": "2"}]},
+         {"role": "tool", "tool_call_id": "1", "content": "a", "_bilder": ["QQ=="]},
+         {"role": "tool", "tool_call_id": "2", "content": "b"},
+         {"role": "assistant", "content": "weiter"}]
+    mit = mc._mit_bildern(v, True)
+    assert [m["role"] for m in mit] == ["assistant", "tool", "tool", "user", "assistant"]
+    assert mit[3]["content"][1]["image_url"]["url"] == "data:image/png;base64,QQ=="
+    ohne = mc._mit_bildern(v, False)
+    assert [m["role"] for m in ohne] == ["assistant", "tool", "tool", "assistant"]
+    assert not any("_bilder" in m for m in mit + ohne) and v[1]["_bilder"] == ["QQ=="]
+
+
+def test_bild_verschmilzt_mit_folgender_nutzernachricht():
+    v = [{"role": "tool", "tool_call_id": "1", "content": "a", "_bilder": ["QQ=="]}, {"role": "user", "content": "hinweis"}]
+    mit = mc._mit_bildern(v, True)
+    assert [m["role"] for m in mit] == ["tool", "user"] and mit[1]["content"][0]["text"] == "hinweis"
+    text = mc._mit_bildern([{"role": "user", "content": "erg", "_bilder": ["QQ=="]}], True)
+    assert text[0]["content"][0]["text"] == "erg" and len(text[0]["content"]) == 2
+
+
+def test_bildfaehigkeit_je_anbieter():
+    f = mc._bildfaehig_laut
+    assert f({"vision": True}) and f({"input_modalities": ["text", "image"]})
+    assert f({"architecture": {"input_modalities": ["text", "image"]}}) and f({"capabilities": ["completion", "vision"]})
+    assert f({"type": "vlm"}) is True and f({"type": "llm"}) is False
+    assert f({"architecture": {"input_modalities": ["text"]}}) is False and f({"id": "x"}) is None
+
+
+def test_kuerzen_wirft_alte_bilder_weg():
+    v = []
+    for i in range(3):
+        v += [{"role": "assistant", "content": "", "tool_calls": [{"id": str(i), "function": {"name": "x", "arguments": "{}"}}]},
+              {"role": "tool", "tool_call_id": str(i), "content": "a", "_bilder": ["QQ=="]}]
+    mc._prune_native_messages(v, 1)
+    assert [("_bilder" in m) for m in v if m["role"] == "tool"] == [False, False, True]
+
+
+def test_unbrauchbare_schritte_werden_erklaert():
+    for steps in ("x", [{"do": "fliegen"}], [{"do": "click"}], [{"do": "type", "target": 3}], [{"do": "wait"}] * 21):
+        ok, msg = mc.do_browser_check({"url": "http://127.0.0.1:1/", "steps": steps})
+        assert not ok and "steps" in msg, steps
+
+
+_SEITE = """<!doctype html><title>T</title>
+<button id=neu onclick="d.showModal()">Neue Person</button><button disabled>Gesperrt</button>
+<ul id=liste></ul><a href="http://example.com/">Fremd</a>
+<button onclick="if(confirm('Wirklich?'))liste.innerHTML=''">Alles weg</button>
+<div style="position:relative"><button>Verdeckt</button><div style="position:absolute;inset:0;background:#fff"></div></div>
+<dialog id=d><label>Name <input id=n></label><label>Geburtstag <input type=date id=g></label>
+<label>Art <select id=a><option>Kunde<option>Lieferant</select></label>
+<button onclick="liste.innerHTML+='<li>'+n.value+' '+g.value+' '+a.value+'</li>';d.close()">Speichern</button></dialog>
+<script>addEventListener('keydown',e=>{if(e.key==='k'&&e.ctrlKey)liste.innerHTML+='<li>Tastatur</li>'})</script>"""
+
+
+@pytest.mark.skipif(not mc._find_browser(), reason="kein Chromium-artiger Browser installiert")
+def test_browser_check_bedient_die_seite(monkeypatch):
+    with open("seite.html", "w", encoding="utf-8") as f:
+        f.write(_SEITE)
+    monkeypatch.setattr(mc, "_model_sees", lambda m: True)
+    mc.NEUE_BILDER.clear()
+    anlegen = [{"do": "click", "target": "Neue Person"}, {"do": "type", "target": "Name", "text": "Ada Ümlaut"},
+               {"do": "type", "target": "Geburtstag", "text": "1990-05-17"},
+               {"do": "select", "target": "Art", "text": "Lieferant"}, {"do": "click", "target": "Speichern"},
+               {"do": "wait", "text": "Ada"}]
+    ok, msg = mc.do_browser_check({"path": "seite.html", "steps": anlegen + [{"do": "press", "text": "Control+k"}]})
+    assert ok and "Ada Ümlaut 1990-05-17 Lieferant" in msg and "Tastatur" in msg, msg
+    assert len(mc.NEUE_BILDER) == 1 and "Das Bild liegt bei" in msg
+    mc.NEUE_BILDER.clear()
+    ok, msg = mc.do_browser_check({"path": "seite.html", "steps": anlegen + [{"do": "click", "target": "Alles weg"}]})
+    assert ok and "Wirklich?" in msg and "Ada Ümlaut 1990" not in msg, msg
+    for ziel, grund in (("Gibtsnicht", "Neue Person"), ("Gesperrt", "deaktiviert"), ("Verdeckt", "verdeckt")):
+        ok, msg = mc.do_browser_check({"path": "seite.html", "steps": [{"do": "click", "target": ziel}]})
+        assert not ok and "Schritt 1" in msg and grund in msg, msg
+    mc.NEUE_BILDER.clear()
+
+
+def test_programm_hinter_nohup_oder_if_ist_kein_fremder_pfad(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    os.makedirs(".venv/bin")
+    os.symlink(sys.executable, ".venv/bin/python")
+    with open(".venv/pyvenv.cfg", "w") as f:
+        f.write("home = x\n")
+    for vorn in ("", "nohup ", "if ", "time ", "true; nohup "):
+        assert mc._shell_guard(vorn + ".venv/bin/python -c pass") == "", vorn
+    assert "ABGELEHNT" in mc._shell_guard("nohup cat /etc/passwd")
+    assert "ABGELEHNT" in mc._shell_guard("cat .venv/bin/python")

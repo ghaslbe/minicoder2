@@ -93,3 +93,67 @@ def test_kette_baut_nicht_auf_abgebrochenem_schritt_weiter(monkeypatch, tmp_path
 def test_nur_vergessener_haken_haelt_die_kette_nicht_auf(monkeypatch, tmp_path):
     ok, laeufe = _kette(monkeypatch, tmp_path, [(0, False), (0, True)])
     assert ok and len(laeufe) == 2
+
+
+def _abnahme_args(tmp_path, **extra):
+    return SimpleNamespace(**{**dict(dir=str(tmp_path / "app"), check=True, yes=True, net=False, base_url="u", model="m", api_key=""), **extra})
+
+
+def _mit_berichten(monkeypatch, tmp_path, berichte):
+    """Jeder Abnahme-Lauf schreibt den naechsten Bericht, Bau-Laeufe nur mit."""
+    import json
+    app = tmp_path / "app"
+    app.mkdir()
+    (app / "app.py").write_text("x = 1\n")
+    (app / ".git").mkdir()
+    bau, pruef = [], []
+
+    def lauf(instruction, args, extra_mc_flags=()):
+        if "unabhaengige Abnahme fuer" in instruction:
+            pruef.append((instruction, args))
+            assert args.dir != str(app) and os.path.exists(os.path.join(args.dir, "app.py"))
+            assert not os.path.exists(os.path.join(args.dir, ".git"))
+            open(os.path.join(args.dir, "app.py"), "w").write("kaputt")
+            bericht = berichte.pop(0)
+            if bericht is not None:
+                with open(os.path.join(args.dir, po.ABNAHME_DATEI), "w") as f:
+                    f.write(bericht if isinstance(bericht, str) else json.dumps(bericht))
+        else:
+            assert args.dir == str(app)
+            bau.append(instruction)
+        return 0
+    monkeypatch.setattr(po, "_run_mc", lauf)
+    return app, bau, pruef
+
+
+_BEFUND = {"titel": "Speichern geht nicht", "schritte": "1. klicken", "erwartet": "gespeichert", "beobachtet": "500", "schwere": "schwer"}
+
+
+def test_abnahme_gibt_befunde_zurueck_und_prueft_erneut(monkeypatch, tmp_path, capsys):
+    app, bau, pruef = _mit_berichten(monkeypatch, tmp_path, [
+        {"geprueft": ["a"], "befunde": [_BEFUND]}, {"geprueft": ["a"], "befunde": []}])
+    assert po.abnahme_schleife("Ich will speichern", _abnahme_args(tmp_path)) is True
+    assert len(bau) == 1 and "Speichern geht nicht" in bau[0] and "Ich will speichern" in bau[0]
+    assert "Speichern geht nicht" not in pruef[0][0] and "Speichern geht nicht" in pruef[1][0]
+    assert (app / "app.py").read_text() == "x = 1\n"            # nur die Kopie wurde angefasst
+    assert not os.path.exists(pruef[0][1].dir)
+
+
+def test_abnahme_endet_nach_zwei_runden(monkeypatch, tmp_path, capsys):
+    _, bau, pruef = _mit_berichten(monkeypatch, tmp_path, [{"geprueft": ["a"], "befunde": [_BEFUND]}] * 3)
+    assert po.abnahme_schleife("w", _abnahme_args(tmp_path)) is False
+    assert len(bau) == 2 and len(pruef) == 3 and "noch 1 Befund" in capsys.readouterr().out
+
+
+def test_abnahme_ohne_bericht_gilt_nicht_als_bestanden(monkeypatch, tmp_path, capsys):
+    for bericht in (None, "kein json", {"geprueft": [], "befunde": []}, {"befunde": []}):
+        import shutil
+        shutil.rmtree(tmp_path / "app", ignore_errors=True)
+        _, bau, _ = _mit_berichten(monkeypatch, tmp_path, [bericht])
+        assert po.abnahme_schleife("w", _abnahme_args(tmp_path)) is None and not bau
+        assert "NICHT unabhaengig geprueft" in capsys.readouterr().out
+
+
+def test_geringe_befunde_loesen_keine_nachbesserung_aus(monkeypatch, tmp_path):
+    _, bau, _ = _mit_berichten(monkeypatch, tmp_path, [{"geprueft": ["a"], "befunde": [dict(_BEFUND, schwere="gering")]}])
+    assert po.abnahme_schleife("w", _abnahme_args(tmp_path)) is True and not bau

@@ -390,6 +390,15 @@ python3 mc.py --check --plan --max-steps 60 "Erstelle ... und pruefe es wirklich
   `.mc-runtime/browser/letzter-check.png`. Ohne installierten Browser entfällt
   die Forderung; `MC_BROWSER=<pfad>` nennt einen, `MC_BROWSER=0` schaltet ab.
 
+  **Bedienen und sehen:** `browser_check` kann die Seite vorher wie ein Nutzer
+  bedienen, mit echten Maus- und Tastatur-Ereignissen: `"steps":[{"do":"click",
+  "target":"Neu"},{"do":"type","target":"Name","text":"Ada"},{"do":"wait",
+  "text":"Ada"}]`. Es gibt `click`, `type`, `select`, `press` und `wait`; `target`
+  ist die sichtbare Beschriftung oder ein CSS-Selektor. Verdeckte, gesperrte oder
+  fehlende Elemente werden mit Grund gemeldet. Versteht das Modell Bilder, bekommt
+  es das Bildschirmfoto dazu (erkannt über die Modell-Angaben des Servers;
+  `MC_VISION=1`/`0` erzwingt es bzw. schaltet es ab).
+
 ### Verbose-Modus
 
 Mit `-v` / `--verbose` (oder `MC_VERBOSE=1`) gibt `mc` passive Statuszeilen aus —
@@ -521,6 +530,7 @@ String), `proxy`, `ca_bundle`, `check`, `fence`, `verbose`, `max_steps`,
 | `MC_MAX_STEPS_GROWTH` | `2` | Wird das Limit knapp und das Modell schreibt noch neue Änderungen, wächst es um je die Hälfte, höchstens bis zu diesem Faktor; `1` = nie |
 | `MC_FINISH_GRACE_STEPS` | `3`                 | Zugabe aufs Schrittlimit je Abschluss-Nachfrage (Check, Plan, Notizen, Diff-Review); `0` = keine |
 | `MC_BROWSER` | automatisch gefunden      | Pfad zum Browser für `browser_check`; `0` = Browser-Check aus |
+| `MC_VISION` | `auto`                    | Bildschirmfotos an das Modell mitgeben: `auto` = wenn der Server es als bildfähig ausweist, sonst `1`/`0` |
 | `MC_NET` | `1`                        | Internet für Kommandos des Modells; `0` (oder `--no-net`) = nur lokale Adressen |
 | `MC_SANDBOX` | `1`                    | Projektgrenze unter macOS per `sandbox-exec` durchsetzen; `0` = aus |
 | `MC_KEEP_CONTEXT` | `3`                       | Letzte N Schritte voll im Kontext (Beschneidung) |
@@ -1455,6 +1465,26 @@ Ablauf:
    `po.py`), `n` bricht ab.
 4. `mc.py` laeuft danach ganz normal als Subprozess mit der fertigen
    Aufgabe samt Abnahmekriterien als Argument.
+
+### Unabhaengige Abnahme (`--abnahme`)
+
+Wer baut, prueft sich selbst zu freundlich. Mit `--abnahme` startet `po.py`
+nach dem Bauen einen frischen Lauf, der nur den woertlichen Wunsch kennt. Er
+arbeitet auf einer **Kopie** des Projekts, benutzt die Anwendung (auch im
+Browser), legt das erwartete Ergebnis vorher fest und versucht, sie
+kaputtzumachen. Befunde ab "mittel" gehen an einen neuen Bau-Lauf, hoechstens
+zweimal; danach wird jeweils neu abgenommen. Bleibt etwas offen oder kommt kein
+brauchbarer Bericht, endet `po.py` mit Exit-Code 2.
+
+```bash
+python3 po.py --abnahme --check "Kunden sollen sich selbst anmelden koennen"
+python3 po.py --nur-abnahme --yes "Kunden sollen sich selbst anmelden koennen"   # nur pruefen
+```
+
+Gemessen mit Muse Glimmer an zwei Funktionen mit gruenen Tests: In 4 und 8
+Minuten fand die Abnahme alle drei schweren Fehler, die vorher eine Pruefung
+von Hand gefunden hatte, und zwei weitere, die dabei uebersehen worden waren.
+Die Kopie enthaelt auch die Daten des Projekts; sie wird danach geloescht.
 
 Wichtige Optionen (siehe `python3 po.py --help` fuer alle):
 

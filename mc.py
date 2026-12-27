@@ -192,6 +192,9 @@ EXPECTED_FILES = []        # aus der Aufgabe extrahierte Dateipfade (Finish-Chec
 CHECK = _truthy(_setting("MC_CHECK", "check", False))
 # Internet fuer Kommandos des Modells: an (pip/npm install), --no-net sperrt es.
 NET = _truthy(_setting("MC_NET", "net", True))
+# Bildschirmfotos aus browser_check an das Modell mitgeben: "auto" = wenn der
+# Endpoint das Modell als bildfaehig ausweist, sonst 1/0.
+VISION = str(_setting("MC_VISION", "vision", "auto")).strip().lower()
 # Projektgrenze und Internet-Sperre vom Betriebssystem durchsetzen lassen (macOS).
 SANDBOX = _truthy(_setting("MC_SANDBOX", "sandbox", True))
 # Analyse-Phase (--analyse): bei Aufgaben an BESTEHENDEM Code arbeitet der
@@ -1077,6 +1080,11 @@ def _chat_once(messages, model, tools=None):
             print(f"{C.DIM}(frequency_penalty vom Endpoint abgelehnt -- "
                   f"wird fuer den Rest des Laufs weggelassen){C.RESET}")
             return _chat_once(messages, model, tools=tools) if tools is not None else _chat_once(messages, model)
+        if e.code in (400, 415, 422) and '"image_url"' in data.decode("utf-8", "replace"):
+            _VISION_CACHE[(BASE_URL, CURRENT_MODEL)] = False
+            print(f"{C.DIM}(Bilder vom Endpoint abgelehnt -- fuer den Rest des "
+                  f"Laufs ohne Bildschirmfotos){C.RESET}")
+            return _chat_once(messages, model, tools=tools) if tools is not None else _chat_once(messages, model)
         if (e.code == 400 and SUPPORTS_SESSION_ID
                 and "unknown_parameter" in body and "session_id" in body):
             # Direkte OpenAI-API (real beobachtet: gpt-5.6-luna) lehnt das
@@ -1501,6 +1509,92 @@ def _is_local_engine():
     return _LOCAL_ENGINE_CACHE[BASE_URL]
 
 
+_VISION_CACHE = {}
+MAX_BILDER = 20        # so viele Bildschirmfotos bleiben hoechstens im Verlauf
+
+
+def _bildfaehig_laut(eintrag):
+    """True/False, wenn ein Modell-Eintrag etwas ueber Bilder sagt, sonst None."""
+    if isinstance(eintrag.get("vision"), bool):
+        return eintrag["vision"]
+    arch = eintrag.get("architecture")
+    for quelle in (eintrag, arch if isinstance(arch, dict) else {}):
+        for feld in ("input_modalities", "modalities"):
+            if isinstance(quelle.get(feld), list):
+                return "image" in quelle[feld]
+    faehig = eintrag.get("capabilities")
+    if isinstance(faehig, dict) and isinstance(faehig.get("vision"), bool):
+        return faehig["vision"]
+    if isinstance(faehig, list) and "vision" in faehig:
+        return True
+    if eintrag.get("type") in ("vlm", "llm"):       # LM Studio
+        return eintrag["type"] == "vlm"
+    return None
+
+
+def _model_sees(model):
+    """Kann das Modell Bilder lesen? Nur wenn der Endpoint es sagt (oder
+    MC_VISION=1): ein Bild an ein reines Textmodell kostet bestenfalls einen
+    Fehlversuch. Je Endpoint und Modell gemerkt."""
+    key = (BASE_URL, model)
+    if key not in _VISION_CACHE:
+        if VISION not in ("auto", ""):
+            _VISION_CACHE[key] = _truthy(VISION)
+        else:
+            antwort = None
+            for url, body in ((f"{BASE_URL}/models", None),
+                              (_endpoint_root() + "/api/v0/models", None),       # LM Studio
+                              (_endpoint_root() + "/api/show", {"model": model})):   # Ollama
+                if antwort is not None or (url != f"{BASE_URL}/models" and not _is_local_engine()):
+                    break
+                try:
+                    req = urllib.request.Request(
+                        url, data=json.dumps(body).encode() if body else None,
+                        headers={"Content-Type": "application/json", **_local_engine_headers()})
+                    with build_opener().open(req, timeout=5) as resp:
+                        obj = json.loads(resp.read().decode("utf-8", "replace"))
+                    liste = obj.get("data") if isinstance(obj.get("data"), list) else [dict(obj, id=model)]
+                    antwort = next((_bildfaehig_laut(m) for m in liste if m.get("id") == model), None)
+                except Exception:
+                    continue
+            _VISION_CACHE[key] = bool(antwort)
+    return _VISION_CACHE[key]
+
+
+def _mit_bildern(messages, sehen):
+    """Uebersetzt das interne Feld "_bilder" (base64-PNGs an einem
+    Aktionsergebnis) in Bild-Inhalte -- oder laesst es weg. Intern bleibt
+    "content" ueberall ein String. Tool-Ergebnisse duerfen keine Bilder
+    tragen; die folgen als user-Nachricht nach dem letzten Ergebnis der Gruppe."""
+    if not any("_bilder" in m for m in messages):
+        return messages
+    behalten = set([i for i, m in enumerate(messages) if m.get("_bilder")][-MAX_BILDER:]) if sehen else set()
+    out, offen = [], []
+    for i, m in enumerate(messages):
+        if offen and m.get("role") != "tool":
+            if m.get("role") == "user":
+                m = dict(m, _bilder=offen + (m.get("_bilder") or []))
+                behalten.add(i)
+            else:
+                out.append({"role": "user", "content": _bild_inhalt(offen)})
+            offen = []
+        bilder = m.get("_bilder") if i in behalten else None
+        m = {k: v for k, v in m.items() if k != "_bilder"}
+        if bilder and m.get("role") == "tool":
+            offen += bilder
+        elif bilder:
+            m["content"] = _bild_inhalt(bilder, m.get("content") or "")
+        out.append(m)
+    if offen:
+        out.append({"role": "user", "content": _bild_inhalt(offen)})
+    return out
+
+
+def _bild_inhalt(bilder, text="Bildschirmfoto zum browser_check:"):
+    return [{"type": "text", "text": text}] + [
+        {"type": "image_url", "image_url": {"url": "data:image/png;base64," + b}} for b in bilder]
+
+
 def _payload_messages(messages):
     """Nachrichtenliste fuer den Request-Body. Bei Cloud-Endpunkten (nicht
     LM Studio/Ollama) wird der stabile System-Prompt als Anthropic-
@@ -1516,6 +1610,8 @@ def _payload_messages(messages):
     hier am Request-Rand."""
     if TOOL_MODE == "text":
         messages = _text_tool_history(messages)
+    if any("_bilder" in m for m in messages):
+        messages = _mit_bildern(messages, _model_sees(CURRENT_MODEL))
     if not messages or messages[0].get("role") != "system" or _is_local_engine():
         return messages
     kopie = list(messages)
@@ -2111,6 +2207,7 @@ def prune_messages(messages, keep=None):
         if j >= cutoff:
             break
         msg = messages[i]
+        msg.pop("_bilder", None)
         old_len = len(msg["content"])
         if old_len <= 400:
             continue  # klein genug, lohnt nicht
@@ -2125,7 +2222,7 @@ def prune_messages(messages, keep=None):
 
 
 def _message_chars(message):
-    size = len(message.get("content") or "")
+    size = len(message.get("content") or "") + 4000 * len(message.get("_bilder") or ())
     for field in ("tool_calls", "reasoning_details", "reasoning_content", "reasoning"):
         if message.get(field):
             size += len(json.dumps(message[field], ensure_ascii=False))
@@ -2166,6 +2263,7 @@ def _prune_native_messages(messages, keep):
                 pass
         # Preserve protocol roles, IDs and provider reasoning/signatures exactly.
         for msg in group:
+            msg.pop("_bilder", None)
             if isinstance(msg.get("content"), str):
                 msg["content"] = _compact_history_text(msg["content"])
         changed |= sum(_message_chars(m) for m in group) < before
@@ -4213,7 +4311,11 @@ def _shell_guard(command):
                     if value.startswith(("/tmp/", "/private/tmp/", "/var/tmp/")):
                         error += ' -- fuer Wegwerf-Dateien nutze "$TMPDIR/<name>" (liegt im Projekt unter .mc-runtime/tmp)'
                     return error
-        if "=" not in token and token not in ("env", "command", "exec"):
+        # Nach diesen Woertern folgt erst das eigentliche Programm (real
+        # beobachtet: 'nohup .venv/bin/python ...' galt als fremder Pfad).
+        if "=" not in token and token not in (
+                "env", "command", "exec", "nohup", "setsid", "time", "!",
+                "if", "then", "elif", "else", "while", "until", "do", "{"):
             executable = False
     # Plain pip may point at mc's own environment, outside the project.
     if "install" in tokens and any(os.path.basename(t) in ("pip", "pip3") for t in tokens):
@@ -4672,8 +4774,16 @@ class _CDP:
                 if "error" in msg:
                     raise OSError(f"{method}: {msg['error'].get('message')}")
                 return msg.get("result", {})
-            self.events.append(msg)
+            self._ereignis(msg)
         raise OSError(f"{method}: keine Antwort")
+
+    def _ereignis(self, msg):
+        """alert/confirm halten die Seite an, bis sie beantwortet sind: OK."""
+        self.events.append(msg)
+        if msg.get("method") == "Page.javascriptDialogOpening":
+            self._id += 1
+            self._send(json.dumps({"id": self._id, "method": "Page.handleJavaScriptDialog",
+                                   "params": {"accept": True}}).encode())
 
     def pump(self, seconds, until=None):
         """Sammelt Ereignisse fuer 'seconds'; endet frueher, sobald 'until' kam."""
@@ -4684,7 +4794,7 @@ class _CDP:
                 msg = self._recv()
             except (socket.timeout, TimeoutError):
                 return False
-            self.events.append(msg)
+            self._ereignis(msg)
             if until and msg.get("method") == until:
                 return True
         return False
@@ -4767,7 +4877,141 @@ def _cdp_findings(events):
     return probleme, sonstige
 
 
-def _browser_probe(browser, url, foto):
+# Sucht das Ziel eines Schritts: CSS-Selektor oder sichtbare Beschriftung. Ein
+# offener Dialog hat Vorrang vor der Seite dahinter.
+_ZIEL_JS = r"""((ziel, feld) => {
+  const norm = (t) => (t || '').replace(/\s+/g, ' ').trim().toLowerCase();
+  const da = (e) => e.getClientRects().length > 0 && getComputedStyle(e).visibility !== 'hidden';
+  const namen = (e) => [e.getAttribute('aria-label'), e.innerText, e.placeholder, e.title, e.name, e.id,
+    e.tagName === 'INPUT' && /^(button|submit|reset)$/.test(e.type) ? e.value : '',
+    ...[...(e.labels || [])].map((l) => l.innerText)].map(norm).filter(Boolean);
+  const felder = 'input,textarea,select,[contenteditable=""],[contenteditable="true"]';
+  const bedienbar = 'button,a,summary,label,select,input,textarea,[role=button],[role=tab],[role=option],[role=menuitem],[onclick]';
+  const dialoge = [...document.querySelectorAll('dialog[open],[role=dialog],[aria-modal=true]')].filter(da);
+  const wurzeln = dialoge.length ? [dialoge[dialoge.length - 1], document] : [document];
+  const z = norm(ziel);
+  let e = null;
+  for (const w of wurzeln) {
+    try { e = [...w.querySelectorAll(ziel)].find(da); } catch (_) { /* kein Selektor */ }
+    for (const [auswahl, passt] of [
+      [feld ? felder : bedienbar, (n) => n === z], [feld ? felder : bedienbar, (n) => n.includes(z)],
+      ...(feld ? [] : [['*', (n) => n === z]])]) {
+      if (e) break;
+      const treffer = [...w.querySelectorAll(auswahl)].filter((x) => da(x) && namen(x).some(passt));
+      e = treffer[auswahl === '*' ? treffer.length - 1 : 0];
+    }
+    if (e) break;
+  }
+  if (!e) {
+    const alle = [...wurzeln[0].querySelectorAll(feld ? felder : bedienbar)].filter(da)
+      .map((x) => (namen(x)[0] || '').slice(0, 40)).filter(Boolean);
+    return JSON.stringify({fehler: 'nicht gefunden. Vorhanden: ' + [...new Set(alle)].slice(0, 30).join(' | ')});
+  }
+  if (e.disabled) return JSON.stringify({fehler: 'ist deaktiviert (disabled)'});
+  e.scrollIntoView({block: 'center', inline: 'center'});
+  const r = e.getBoundingClientRect();
+  const x = r.left + r.width / 2, y = r.top + r.height / 2;
+  const oben = document.elementFromPoint(x, y);
+  if (oben && !e.contains(oben) && !oben.contains(e) && ![...(e.labels || [])].some((l) => l.contains(oben)))
+    return JSON.stringify({fehler: 'ist verdeckt von ' + oben.tagName.toLowerCase() + (oben.id ? '#' + oben.id : '')});
+  window.__mcZiel = e;
+  return JSON.stringify({x, y});
+})"""
+_SETZE_JS = r"""((text) => {
+  const e = window.__mcZiel;
+  if (e.tagName === 'SELECT') {
+    const n = (t) => t.replace(/\s+/g, ' ').trim().toLowerCase();
+    const o = [...e.options].find((o) => n(o.text) === n(text) || o.value === text) ||
+      [...e.options].find((o) => n(o.text).includes(n(text)));
+    if (!o) return 'hat keine Auswahl "' + text + '". Vorhanden: ' + [...e.options].map((o) => o.text.trim()).slice(0, 20).join(' | ');
+    e.value = o.value;
+  } else if (/^(date|time|datetime-local|month|week|range|color)$/.test(e.type || '')) {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(e, text);
+    if (e.value !== text) return 'nimmt den Wert "' + text + '" nicht an (Datum als JJJJ-MM-TT)';
+  } else {
+    e.focus();
+    if (e.select) e.select(); else document.getSelection().selectAllChildren(e);
+    return 'TIPPEN';
+  }
+  e.dispatchEvent(new Event('input', {bubbles: true}));
+  e.dispatchEvent(new Event('change', {bubbles: true}));
+  return '';
+})"""
+_TASTEN = {"enter": ("Enter", 13, "\r"), "escape": ("Escape", 27, ""), "esc": ("Escape", 27, ""),
+           "tab": ("Tab", 9, ""), "backspace": ("Backspace", 8, ""), "delete": ("Delete", 46, ""),
+           "arrowup": ("ArrowUp", 38, ""), "arrowdown": ("ArrowDown", 40, ""),
+           "arrowleft": ("ArrowLeft", 37, ""), "arrowright": ("ArrowRight", 39, ""),
+           "space": (" ", 32, " ")}
+_SCHRITT_ARTEN = ("click", "type", "select", "press", "wait")
+
+
+def _browser_schritt(cdp, schritt):
+    """Fuehrt EINEN Bedienschritt mit echten Maus-/Tastatur-Ereignissen aus.
+    Gibt '' oder den Grund zurueck, warum er nicht ging."""
+    def js(ausdruck):
+        antwort = cdp.call("Runtime.evaluate", {"expression": ausdruck, "returnByValue": True})
+        return (antwort.get("result") or {}).get("value")
+    art, ziel, text = schritt["do"], schritt.get("target") or "", schritt.get("text") or ""
+    if art == "wait":
+        if not text:
+            cdp.pump(2.0)
+            return ""
+        for _ in range(20):
+            if js("document.body.innerText.toLowerCase().includes(" + json.dumps(text.lower()) + ")"):
+                return ""
+            cdp.pump(0.5)
+        return f'Text "{text}" ist nach 10 s nicht zu sehen'
+    if art == "press":
+        *mods, taste = [t.strip() for t in (text or ziel).split("+")]
+        bits = sum({"alt": 1, "ctrl": 2, "control": 2, "meta": 4, "cmd": 4, "shift": 8}.get(m.lower(), 0) for m in mods)
+        name, code, zeichen = _TASTEN.get(taste.lower(), (taste, ord(taste.upper()) if len(taste) == 1 else 0,
+                                                          taste if len(taste) == 1 else ""))
+        if not code:
+            return f"unbekannte Taste '{taste}'"
+        param = {"key": name, "code": ("Key" + name.upper()) if len(name) == 1 and name.isalpha() else name,
+                 "windowsVirtualKeyCode": code, "modifiers": bits}
+        cdp.call("Input.dispatchKeyEvent", dict(param, type="keyDown", **({"text": zeichen} if zeichen and not bits & 7 else {})))
+        cdp.call("Input.dispatchKeyEvent", dict(param, type="keyUp"))
+        return ""
+    ort = json.loads(js(f"{_ZIEL_JS}({json.dumps(ziel)}, {json.dumps(art != 'click')})") or
+                     '{"fehler": "nicht auswertbar"}')
+    if ort.get("fehler"):
+        return ort["fehler"]
+    if art == "click":
+        for typ in ("mouseMoved", "mousePressed", "mouseReleased"):
+            cdp.call("Input.dispatchMouseEvent", {"type": typ, "x": ort["x"], "y": ort["y"], **(
+                {} if typ == "mouseMoved" else {"button": "left", "clickCount": 1})})
+        return ""
+    fehler = js(f"{_SETZE_JS}({json.dumps(text)})")
+    if fehler == "TIPPEN":
+        if text:
+            cdp.call("Input.insertText", {"text": text})
+        else:
+            cdp.call("Input.dispatchKeyEvent", {"type": "keyDown", "key": "Delete", "windowsVirtualKeyCode": 46})
+        return ""
+    return fehler or ""
+
+
+def _browser_bedienen(cdp, schritte):
+    """Alle Schritte nacheinander; bricht beim ersten unmoeglichen ab.
+    Gibt (protokollzeilen, fehler) zurueck."""
+    protokoll = []
+    for nr, schritt in enumerate(schritte, 1):
+        was = " ".join(f'"{schritt[k]}"' if k != "do" else schritt[k] for k in ("do", "target", "text") if schritt.get(k))
+        grund = _browser_schritt(cdp, schritt)
+        if grund:
+            return protokoll, f"Schritt {nr} ({was}) ging nicht: {grund}"
+        protokoll.append(f"{nr}. {was}: ok")
+        cdp.pump(0.6)
+        wo = cdp.call("Runtime.evaluate", {"expression": "location.protocol + '//' + location.hostname",
+                                           "returnByValue": True})["result"].get("value", "")
+        if wo.startswith("http") and wo.split("//")[1].strip("[]") not in ("127.0.0.1", "localhost", "::1", "0.0.0.0"):
+            cdp.call("Page.navigate", {"url": "about:blank"})
+            return protokoll, f"Schritt {nr} ({was}) fuehrt nach {wo}; browser_check bleibt auf lokalen Seiten"
+    return protokoll, ""
+
+
+def _browser_probe(browser, url, foto, schritte=()):
     """Laedt url in einem Headless-Browser und liefert ein dict: error (Text
     oder ''), title, text, hidden_shown, overflow_x, probleme, sonstige."""
     profil = os.path.join(os.path.dirname(foto), "profil")
@@ -4813,6 +5057,9 @@ def _browser_probe(browser, url, foto):
             return {"error": "nicht erreichbar (" + nav["errorText"] + ")"}
         cdp.pump(15, until="Page.loadEventFired")
         cdp.pump(2.0)       # Nachlauf: fetch-Aufrufe und erstes Rendern
+        protokoll, schritt_fehler = _browser_bedienen(cdp, schritte)
+        if schritte:
+            cdp.pump(1.0)
         wert = cdp.call("Runtime.evaluate", {"expression": _BROWSER_JS, "returnByValue": True})
         daten = json.loads((wert.get("result") or {}).get("value") or "{}")
         try:
@@ -4822,7 +5069,10 @@ def _browser_probe(browser, url, foto):
         except (OSError, ValueError):
             pass
         probleme, sonstige = _cdp_findings(cdp.events)
+        dialoge = [str(e["params"].get("message", ""))[:200] for e in cdp.events
+                   if e.get("method") == "Page.javascriptDialogOpening"]
         return {"error": "", "title": daten.get("title", ""), "text": daten.get("text", ""),
+                "schritte": protokoll, "schritt_fehler": schritt_fehler, "dialoge": dialoge,
                 "hidden_shown": daten.get("hiddenShown") or [],
                 "overflow_x": int(daten.get("overflowX") or 0),
                 "ragt_heraus": daten.get("ragtHeraus") or [],
@@ -4841,6 +5091,23 @@ def _browser_probe(browser, url, foto):
             except OSError:
                 pass
         shutil.rmtree(profil, ignore_errors=True)
+
+
+NEUE_BILDER = []       # Bildschirmfotos (base64) der gerade ausgefuehrten Aktion
+
+
+def _pruefe_schritte(schritte):
+    """'' oder die Erklaerung, was an "steps" nicht stimmt."""
+    if not isinstance(schritte, list) or len(schritte) > 20:
+        return '"steps" muss eine Liste mit hoechstens 20 Schritten sein'
+    for nr, s in enumerate(schritte, 1):
+        if not isinstance(s, dict) or s.get("do") not in _SCHRITT_ARTEN:
+            return f'steps[{nr}]: "do" muss eines von {", ".join(_SCHRITT_ARTEN)} sein'
+        if any(not isinstance(s.get(k, ""), str) for k in ("target", "text")):
+            return f'steps[{nr}]: "target" und "text" muessen Text sein'
+        if s["do"] in ("click", "type", "select") and not s.get("target"):
+            return f'steps[{nr}]: {s["do"]} braucht "target" (sichtbare Beschriftung oder CSS-Selektor)'
+    return ""
 
 
 def do_browser_check(args):
@@ -4873,6 +5140,10 @@ def do_browser_check(args):
             return False, error
     else:
         return False, "ABGELEHNT: browser_check kennt nur http://, https:// und file://."
+    schritte = args.get("steps") or []
+    falsch = _pruefe_schritte(schritte)
+    if falsch:
+        return False, "FEHLER: " + falsch
     browser = _find_browser()
     if not browser:
         UI_DIRTY = False  # ohne Browser kann der Check nicht verlangt werden
@@ -4888,11 +5159,11 @@ def do_browser_check(args):
             os.remove(foto)
     except OSError as e:
         return False, f"FEHLER: {ordner} nicht anlegbar: {e}"
-    r = _browser_probe(browser, url, foto)
+    r = _browser_probe(browser, url, foto, *([schritte] if schritte else []))
     if r.get("error"):
         return False, (f"BROWSER-CHECK {url}: {r['error']}. Laeuft der Server? Starte ihn "
                        'mit "background":true, pruefe mit curl und versuche es erneut.')
-    befunde = []
+    befunde = [r["schritt_fehler"]] if r.get("schritt_fehler") else []
     for text, src, line in r.get("probleme", [])[:8]:
         eintrag = text + (f"  [{urlsplit(src).path or src} Zeile {line}]" if src else "")
         quelle = _source_line(src, line)
@@ -4908,6 +5179,11 @@ def do_browser_check(args):
     if len(text) > 1200:
         text = text[:1200].rstrip() + " … (gekuerzt)"
     zeilen = [f"BROWSER-CHECK {url}", f"Titel: {r.get('title') or '(keiner)'}"]
+    if schritte:
+        zeilen.append("Schritte (alles Folgende zeigt den Stand DANACH): "
+                      + ("; ".join(r.get("schritte") or []) or "keiner ausgefuehrt"))
+    if r.get("dialoge"):
+        zeilen.append("Rueckfragen des Browsers, mit OK beantwortet: " + " | ".join(r["dialoge"][:5]))
     if befunde:
         zeilen.append(f"Befunde: {len(befunde)}")
         zeilen += [f"  - {b}" for b in befunde]
@@ -4926,6 +5202,12 @@ def do_browser_check(args):
     zeilen.append("Sichtbarer Text: " + (text or "(nichts)"))
     if os.path.isfile(foto):
         zeilen.append("Bildschirmfoto: " + os.path.relpath(foto, _project_root()))
+        if _model_sees(CURRENT_MODEL):
+            with open(foto, "rb") as f:
+                NEUE_BILDER.append(base64.b64encode(f.read()).decode())
+            zeilen.append("Das Bild liegt bei. Sieh es dir an wie ein Nutzer: Ist etwas abgeschnitten, "
+                          "ueberlappt, gequetscht, falsch beschriftet, schlecht lesbar oder leer, das "
+                          "Inhalt haben sollte? Was an deiner Arbeit liegt, behebe.")
     if befunde:
         zeilen.append("Die Seite ist so nicht in Ordnung. Behebe die Befunde und fuehre "
                       "browser_check erneut aus.")
@@ -4990,8 +5272,16 @@ NATIVE_TOOLS = [
                   "timeout": {"type": "integer", "minimum": 1, "maximum": 300}}, ("command",)),
     _tool_schema("browser_check", "Load a LOCAL page in a headless browser: reports console "
                  "errors with source line and the text visible after JavaScript ran. "
-                 "Use it for every UI; curl cannot see whether the JavaScript works.",
-                 {"url": _STR, "path": _STR}),
+                 "Use it for every UI; curl cannot see whether the JavaScript works. "
+                 "Optional steps operate the page like a user (real mouse and keyboard) before "
+                 "the result is taken; each call starts with a fresh page load. target = visible "
+                 "label or CSS selector. press takes a key in text (Enter, Escape, Control+K); "
+                 "wait waits for text to appear.",
+                 {"url": _STR, "path": _STR, "steps": {"type": "array", "maxItems": 20, "items": {
+                     "type": "object", "properties": {
+                         "do": {"type": "string", "enum": list(_SCHRITT_ARTEN)},
+                         "target": _STR, "text": _STR},
+                     "required": ["do"], "additionalProperties": False}}}),
     _tool_schema("explore", "Explore broadly with isolated read-only context.",
                  {"task": _PATH}, ("task",)),
     _tool_schema("plan", "End the analysis phase with concrete changes, one file per point.",
@@ -5148,7 +5438,7 @@ Available actions (field "action"):
   grep        -> {"action":"grep","pattern":"<text or regex>"}  (searches file CONTENTS, returns file:line)
   ask         -> {"action":"ask","question":"<question for the user>"}
   run         -> {"action":"run","command":"<shell command>"}  (optional: "background":true for long-running processes like dev servers, "timeout":<sec, max 300>)
-  browser_check -> {"action":"browser_check","url":"http://127.0.0.1:<port>/"}  (loads a LOCAL page in a headless browser: console errors with source line + the text visible after JavaScript ran; alternatively "path":"<html file>")
+  browser_check -> {"action":"browser_check","url":"http://127.0.0.1:<port>/"}  (loads a LOCAL page in a headless browser: console errors with source line + the text visible after JavaScript ran; alternatively "path":"<html file>"; optional "steps":[{"do":"click|type|select|press|wait","target":"<visible label or CSS selector>","text":"<text or key>"}] operate the page like a user first)
   finish      -> {"action":"finish","summary":"<short summary>"}
 
 Do NOT use <tool_call> tags, XML-style function calls (e.g. <function=...>),
@@ -5356,7 +5646,10 @@ your work after the last change (at least one run with exit=0):
   4. If the task has a web UI: start the server and load the page with
      {"action":"browser_check","url":"http://127.0.0.1:<port>/"}. curl only
      sees the HTML; browser_check reports JavaScript errors and what is
-     actually visible. Fix what it reports and run it again.
+     actually visible. Fix what it reports and run it again. Then USE the
+     feature you built by adding steps, e.g. "steps":[{"do":"click",
+     "target":"New"},{"do":"type","target":"Name","text":"Ada"},{"do":"click",
+     "target":"Save"},{"do":"wait","text":"Ada"}].
   5. TAKE error messages SERIOUSLY and fix them, then check again.
 Background processes are terminated automatically at the end. Don't rely on
 your memory of what a library 'should have' — check it for real (e.g.
@@ -6092,7 +6385,8 @@ def _save_transcript(messages):
         return
     try:
         with _project_open(MC_VERLAUF, "w", encoding="utf-8") as f:
-            json.dump(messages, f, ensure_ascii=False)
+            json.dump([{k: v for k, v in m.items() if k != "_bilder"} for m in messages],
+                      f, ensure_ascii=False)
     except OSError:
         pass
 
@@ -6908,6 +7202,9 @@ def _run_task(messages, model):
         if valed:
             obs += "\n" + valed
         _append_obs(messages, obs, pending_actions if not ok or valed else None)
+        if NEUE_BILDER:
+            messages[-1].setdefault("_bilder", []).extend(NEUE_BILDER)
+            NEUE_BILDER.clear()
         pending_ok = True  # ERFOLGREICH -- ggf. wartende Bloecke derselben
                            # Antwort sind jetzt dran (s. Schleifenkopf oben)
 

@@ -624,6 +624,112 @@ def _run_mc(instruction, args, extra_mc_flags=()):
     return subprocess.run(cmd, env=env).returncode
 
 
+ABNAHME_DATEI = "mc_abnahme.json"
+ABNAHME_RUNDEN = 2      # so oft wird nach Befunden hoechstens nachgebessert
+ABNAHME_AUFTRAG = """Du bist die unabhaengige Abnahme fuer ein fertig gebautes Projekt. Du hast es NICHT gebaut und glaubst nichts, was in Notizen, Tests oder Kommentaren steht: Du probierst es aus. Dies ist eine Kopie, du darfst Daten darin beliebig veraendern. Den Quellcode aenderst und reparierst du NICHT.
+
+Das hat sich der Nutzer gewuenscht (woertlich, neuester Wunsch zuletzt):
+{wunsch}
+
+So gehst du vor:
+1. Schreib zuerst auf, was der Nutzer nach diesem Wunsch im Alltag erwartet: jede Aussage des Wunsches einzeln, dazu was sich von selbst versteht. Lies dafuer den Wunsch, nicht den Code.
+2. Lies nur so viel Code, wie du zum Starten und Bedienen brauchst. Starte die Anwendung auf Port {port}; auf dem ueblichen Port kann das Original laufen, den benutzt du nie. Ist der Port fest eingetragen, starte sie ueber einen kleinen Aufruf von aussen, statt den Code zu aendern.
+3. Pruefe JEDE Erwartung durch echtes Benutzen, moeglichst auf dem Weg des Nutzers (Weboberflaeche: browser_check mit "steps"; Kommandozeile: aufrufen; Schnittstelle: anfragen). Leg dir das richtige Ergebnis VORHER selbst fest und vergleiche dann.
+4. Was ohne Zutun passieren soll, darfst du nicht von Hand anstossen. Schaffe den Ausloeser oder den Zeitpunkt (zum Beispiel ueber die Daten der Kopie) und sieh nach, ob es wirklich geschieht, auch nach einem Neustart.
+5. Versuche es kaputtzumachen: leere, riesige, negative, unsinnige und widerspruechliche Eingaben, doppelte und abgebrochene Vorgaenge. Pruefe nach jedem Versuch, ob der Rest der Anwendung noch funktioniert.
+6. Die vorhandenen Tests laufen zu lassen ist KEINE Pruefung in diesem Sinn.
+
+Melde nur, was du selbst beobachtet hast und wiederholen kannst. Kein Befund sind Geschmacksfragen, fehlende Extras, die niemand verlangt hat, und dein eigener Bedienfehler; pruefe das zuerst. Nichts zu finden ist ein gutes Ergebnis.
+{vorher}
+Schreib das Ergebnis in die Datei {datei} (gueltiges JSON) und beende dann mit finish:
+{{"geprueft": ["<Erwartung>: <was du getan hast> -> <was herauskam>"], "befunde": [{{"titel": "<ein Satz>", "schritte": "<so laesst es sich wiederholen>", "erwartet": "<...>", "beobachtet": "<...>", "schwere": "schwer|mittel|gering"}}]}}
+schwer = Gewuenschtes fehlt oder ist falsch, Daten gehen verloren, oder die Anwendung ist danach gestoert. mittel = geht nur auf Umwegen oder verwirrt. gering = Kleinigkeit."""
+
+
+def _freier_port():
+    import socket
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        return s.getsockname()[1]
+
+
+def _befund_text(b):
+    return (f"- [{b['schwere']}] {b['titel']}\n  Schritte: {b['schritte']}\n"
+            f"  Erwartet: {b['erwartet']}\n  Beobachtet: {b['beobachtet']}")
+
+
+def _lies_abnahme(pfad):
+    """(geprueft, befunde) oder None, wenn kein brauchbarer Bericht vorliegt.
+    Ohne eine einzige beschriebene Pruefung ist auch 'keine Befunde' keiner."""
+    try:
+        with open(pfad, encoding="utf-8") as f:
+            daten = json.load(f)
+        geprueft = [str(g) for g in daten["geprueft"] if str(g).strip()]
+        befunde = [{k: str(b.get(k) or "-") for k in ("titel", "schritte", "erwartet", "beobachtet", "schwere")}
+                   for b in daten["befunde"]]
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        return None
+    return (geprueft, befunde) if geprueft else None
+
+
+def abnahme(wunsch, args, vorher=()):
+    """EINE unabhaengige Abnahme: frischer mc.py-Lauf auf einer KOPIE des
+    Projekts, der nur den Wunsch kennt. Anders als evaluate() (liest Dateien
+    und Bau-Protokoll) benutzt er die Anwendung. Real beobachtet: ueber 1000
+    gruene Tests des Erbauers, und trotzdem fehlte die Haelfte des Gewuenschten."""
+    import shutil
+    import tempfile
+    basis = tempfile.mkdtemp(prefix="mc-abnahme-")
+    kopie = os.path.join(basis, os.path.basename(os.path.abspath(args.dir)))
+    try:
+        shutil.copytree(args.dir, kopie, symlinks=True,
+                        ignore=shutil.ignore_patterns(".git", ".mc-runtime", "__pycache__",
+                                                      PLAN_FILE_NAME, ABNAHME_DATEI))
+        hinweis = ""
+        if vorher:
+            hinweis = ("\nEine fruehere Abnahme meldete dies, danach wurde nachgebessert. Pruefe jeden "
+                       "Punkt erneut und achte darauf, ob dabei etwas anderes kaputtging:\n"
+                       + "\n".join(map(_befund_text, vorher)) + "\n")
+        auftrag = ABNAHME_AUFTRAG.format(wunsch=wunsch, port=_freier_port(), datei=ABNAHME_DATEI, vorher=hinweis)
+        import argparse
+        _run_mc(auftrag, argparse.Namespace(**dict(vars(args), dir=kopie, check=False)))
+        return _lies_abnahme(os.path.join(kopie, ABNAHME_DATEI))
+    finally:
+        shutil.rmtree(basis, ignore_errors=True)
+
+
+def abnahme_schleife(wunsch, args, runden=ABNAHME_RUNDEN):
+    """Abnahme, Befunde an einen frischen Bau-Lauf geben, erneut abnehmen.
+    True = nichts Ernstes offen, False = Befunde offen, None = kein Bericht."""
+    befunde = ()
+    for runde in range(runden + 1):
+        print(f"\n=== Unabhaengige Abnahme{f' (nach Nachbesserung {runde})' if runde else ''} ===", flush=True)
+        ergebnis = abnahme(wunsch, args, befunde)
+        if ergebnis is None:
+            print("⚠ Die Abnahme hat keinen brauchbaren Bericht geliefert -- das Ergebnis ist "
+                  "NICHT unabhaengig geprueft.", flush=True)
+            return None
+        geprueft, alle = ergebnis
+        befunde = [b for b in alle if b["schwere"].strip().lower() != "gering"]
+        print(f"\n--- Abnahme: {len(geprueft)} Punkte geprueft, {len(alle)} Befund(e) ---", flush=True)
+        for g in geprueft:
+            print(f"  · {g}")
+        for b in alle:
+            print(_befund_text(b))
+        print("---------------------", flush=True)
+        if not befunde:
+            return True
+        if runde == runden:
+            break
+        _run_mc("Eine unabhaengige Abnahme hat die fertige Anwendung benutzt und meldet Probleme. "
+                "Stell jedes zuerst selbst nach. Behebe die Ursache (nicht nur das Beispiel), ohne "
+                "Funktionen zu entfernen oder Tests abzuschwaechen, und halte es mit einem Test fest. "
+                "Ist ein Befund falsch, lass den Code und begruende es im finish.\n\n"
+                f"Urspruenglicher Wunsch:\n{wunsch}\n\nBefunde:\n" + "\n".join(map(_befund_text, befunde)), args)
+    print(f"⚠ Nach {runden} Nachbesserung(en) sind noch {len(befunde)} Befund(e) offen.", flush=True)
+    return False
+
+
 def run_plan_chained(steps, args):
     """Fuehrt einen mehrteiligen Plan aus: JEDER Schritt bekommt einen
     EIGENEN, frischen mc.py-Lauf (kein gemeinsamer, wachsender Kontext ueber
@@ -644,7 +750,8 @@ def run_plan_chained(steps, args):
     auch der ab, endet die Kette mit --yes-all-steps, statt weitere Schritte
     auf eine fehlende Grundlage zu bauen (real beobachtet: Backend-Schritt
     abgebrochen, Oberflaeche trotzdem gebaut, 37 Tests rot).
-    Gibt True zurueck, wenn kein Schritt abgebrochen blieb."""
+    Gibt True zurueck, wenn kein Schritt abgebrochen blieb, None, wenn der
+    Nutzer die Kette angehalten hat."""
     plan_path = write_plan_file(steps, args.dir)
     if plan_path:
         print(f"Plan gespeichert: {plan_path}", flush=True)
@@ -708,7 +815,7 @@ def run_plan_chained(steps, args):
         if fb.lower() in ("n", "nein", "no", "q", "abbrechen"):
             print("Kette angehalten. Restliche Schritte bleiben offen in "
                   f"{PLAN_FILE_NAME} und koennen spaeter fortgesetzt werden.", flush=True)
-            return True
+            return None
     return True
 
 
@@ -735,7 +842,20 @@ def _main():
     ap.add_argument("--yes", action="store_true", help="an mc.py durchgereicht (--yes)")
     ap.add_argument("--yes-all-steps", action="store_true",
                      help="bei einem mehrteiligen Plan NICHT nach jedem Schritt anhalten")
+    ap.add_argument("--abnahme", action="store_true",
+                     help="danach unabhaengig abnehmen: ein frischer Lauf benutzt eine Kopie der fertigen "
+                          "Anwendung; Befunde gehen zurueck an einen Bau-Lauf (hoechstens "
+                          f"{ABNAHME_RUNDEN} Runden)")
+    ap.add_argument("--nur-abnahme", action="store_true",
+                     help="nichts bauen: das vorhandene Projekt gegen den angegebenen Wunsch abnehmen und berichten")
     args = ap.parse_args()
+
+    if args.nur_abnahme:
+        if not args.wunsch:
+            ap.error("--nur-abnahme braucht den Wunsch, gegen den geprueft wird")
+        if not abnahme_schleife(" ".join(args.wunsch), args, runden=0):
+            raise SystemExit(2)
+        return
 
     context = gather_project_context(args.dir)
     history = []
@@ -750,7 +870,9 @@ def _main():
         print("Kein Wunsch erhalten.")
         return
 
+    gesagt = []         # alles, was der Nutzer woertlich wollte -- Massstab der Abnahme
     while True:
+        gesagt.append(nachricht)
         decision, history = refine_retrying(nachricht, context, history,
                                              args.base_url, args.model, args.api_key)
         if decision["type"] == "error":
@@ -787,8 +909,14 @@ def _main():
             if fb:
                 nachricht = fb
                 continue
-            if not run_plan_chained(decision["steps"], args):
+            if args.no_run:
+                run_plan_chained(decision["steps"], args)
+                return
+            fertig = run_plan_chained(decision["steps"], args)
+            if fertig is False:
                 raise SystemExit(1)
+            if fertig and args.abnahme and not abnahme_schleife("\n".join(gesagt), args):
+                raise SystemExit(2)
             return
 
         # decision["type"] == "spec"
@@ -820,6 +948,8 @@ def _main():
                         + decision["acceptance"])
     extra = ["--plan"] if args.plan else []
     _run_mc(instruction, args, extra_mc_flags=extra)
+    if args.abnahme and not abnahme_schleife("\n".join(gesagt), args):
+        raise SystemExit(2)
 
 
 if __name__ == "__main__":
