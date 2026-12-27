@@ -1599,8 +1599,10 @@ Modell und Endpunkt kommen wie immer aus `~/.mc.json` oder den Umgebungsvariable
 **Arbeitsverzeichnis und App-Start.** Bei einem neuen Auftrag wählst du den
 Ordner innerhalb von `--ordner` (mehrfach angebbar) aus oder legst einen
 Unterordner an, z.B. `./tetris`. Ist mc fertig, erscheint **App starten**:
-Backend und Frontend laufen dann als eigener Eintrag mit Ausgabe und
-Stopp-Knopf, **App öffnen** führt zur Seite. Das geht auch im Terminal:
+Backend und Frontend laufen dann weiter, auch wenn du die Seite schließt. Eine
+Leiste im Projekt zeigt, ob die App läuft und jeder Dienst antwortet, mit
+**App öffnen**, **App beenden** und der Ausgabe, z.B. nach einem Absturz. Das
+Starten geht auch im Terminal:
 
 ```bash
 python3 mc.py --dir ~/projekte/tetris --start

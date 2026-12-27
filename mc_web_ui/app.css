@@ -74,6 +74,10 @@ form label { display: block; margin: 16px 0 4px; font-size: 14px; font-weight: 6
 .kopf-knoepfe { display: flex; gap: 8px; }
 .nur-schmal { display: none; }
 svg { width: 22px; height: 22px; fill: none; stroke: currentColor; stroke-width: 1.5; stroke-linecap: round; stroke-linejoin: round; display: block; }
+.app-leiste { display: flex; align-items: center; gap: 8px 16px; padding: 8px 24px; background: var(--surface-2); }
+.app-leiste p { flex: 1; min-width: 0; font-size: 14px; overflow-wrap: anywhere; }
+.app-leiste span { margin-left: 8px; color: var(--muted); }
+.app-knoepfe { display: flex; gap: 8px; }
 .reiter { display: flex; align-items: center; gap: 16px; padding: 0 24px; border-bottom: 1px solid var(--border); }
 .reiter button { padding: 0; border: 0; border-bottom: 2px solid transparent; border-radius: 0; background: none; color: var(--muted); }
 .reiter button[aria-selected=true] { color: var(--text); border-color: var(--accent); }
@@ -151,7 +155,7 @@ summary { min-height: 32px; font-weight: 600; font-size: 14px; cursor: pointer; 
   .app.offen .leiste { display: none; }
   .app.offen .blatt { display: block; }
   .nur-schmal { display: grid; place-items: center; width: 40px; padding: 0; margin-left: -8px; }
-  .kopf, .reiter, .rolle, .frage, .eingabe, .lauf > .anhaenge { padding-left: 16px; padding-right: 16px; }
+  .kopf, .app-leiste, .reiter, .rolle, .frage, .eingabe, .lauf > .anhaenge { padding-left: 16px; padding-right: 16px; }
   .kopf-knoepfe button, .kopf-knoepfe .knopf { padding: 0 12px; }
   .kopf { flex-wrap: wrap; }
   #belegt-dialog .dialog-knoepfe { flex-direction: column-reverse; }
@@ -160,6 +164,9 @@ summary { min-height: 32px; font-weight: 600; font-size: 14px; cursor: pointer; 
   .kopf-knoepfe:not(:has(> :not([hidden]))) { display: none; }
   .kopf-knoepfe { width: 100%; }
   .kopf-knoepfe > * { flex: 1; }
+  .app-leiste { flex-direction: column; align-items: stretch; }
+  .app-leiste span { display: block; margin: 0; }
+  .app-knoepfe > * { flex: 1; min-height: 44px; padding: 0 8px; }
   .frage-knoepfe button { flex: 1; min-height: 48px; }
 }
 @media (prefers-reduced-motion: reduce) { * { transition: none !important; } }

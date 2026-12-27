@@ -47,13 +47,20 @@
           <p id="unter" class="leise"></p>
         </div>
         <div class="kopf-knoepfe">
-          <a id="oeffnen" class="knopf haupt" target="_blank" rel="noopener" hidden>App öffnen</a>
-          <button id="app-start" hidden>App starten</button>
           <button id="pause">Pause</button>
           <button id="stopp" class="gefahr">Stopp</button>
           <button id="loeschen" class="gefahr" hidden>Löschen</button>
         </div>
       </header>
+      <div id="app-leiste" class="app-leiste" hidden>
+        <p><b id="app-stand" role="status"></b> <span id="app-dienste"></span></p>
+        <div class="app-knoepfe">
+          <button id="app-ausgabe" class="still" hidden>Ausgabe</button>
+          <button id="app-stopp" class="gefahr" hidden>App beenden</button>
+          <button id="app-start" hidden>App starten</button>
+          <a id="oeffnen" class="knopf haupt" target="_blank" rel="noopener" hidden>App öffnen</a>
+        </div>
+      </div>
       <div class="reiter" role="tablist">
         <button role="tab" id="r-verlauf" aria-selected="true">Verlauf</button>
         <button role="tab" id="r-bilder" aria-selected="false">Bilder</button>

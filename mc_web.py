@@ -165,8 +165,10 @@ def verlauf(pfad, ab):
     return ereignisse, ab + len(daten), gekuerzt
 
 
-def laufende_app(ort):
-    """(Sitzungs-ID, Stand) der gerade laufenden App dieses Projekts oder None."""
+def letzte_app(ort):
+    """(Sitzungs-ID, Stand, laeuft) der App dieses Projekts: die laufende, sonst
+    die zuletzt gestartete, sonst None."""
+    letzte = None
     try:
         namen = sorted((n for n in os.listdir(mc_sitzung.ordner()) if mc_sitzung.ID_MUSTER.match(n)), reverse=True)
     except OSError:
@@ -174,9 +176,29 @@ def laufende_app(ort):
     for name in namen:
         pfad = os.path.join(mc_sitzung.ordner(), name)
         meta = mc_sitzung.lies_json(os.path.join(pfad, "meta.json"))
-        if meta.get("art") == "app" and os.path.realpath(meta.get("projekt") or "/") == os.path.realpath(ort) and mc_sitzung.lebt(pfad):
-            return name, mc_sitzung.lies_json(os.path.join(pfad, "stand.json"))
-    return None
+        if meta.get("art") == "app" and os.path.realpath(meta.get("projekt") or "/") == os.path.realpath(ort):
+            lebt = mc_sitzung.lebt(pfad)
+            if lebt or not letzte:
+                letzte = name, mc_sitzung.lies_json(os.path.join(pfad, "stand.json")), lebt
+            if lebt:
+                break
+    return letzte
+
+
+def laufende_app(ort):
+    """(Sitzungs-ID, Stand) der gerade laufenden App dieses Projekts oder None."""
+    app = letzte_app(ort)
+    return app[:2] if app and app[2] else None
+
+
+def port_offen(port):
+    for host in ("127.0.0.1", "::1"):      # Vite lauscht oft nur auf ::1
+        try:
+            socket.create_connection((host, port), timeout=0.5).close()
+            return True
+        except OSError:
+            pass
+    return False
 
 
 def _git(ort, *args):
@@ -635,10 +657,20 @@ class Anfrage(http.server.BaseHTTPRequestHandler):
         dienste, herkunft, fehler = mc_start.lies(ort) if os.path.isdir(ort) else ([], "", "Den Projektordner gibt es nicht mehr.")
         antwort = {"dienste": dienste, "herkunft": herkunft, "fehler": fehler, "sitzung": "", "port": 0, "pfad": "",
                    "erlaubt": self.server.projekte.startbar(self.server.projekte.ort(os.path.realpath(ort)))}
-        laufend = laufende_app(ort)
-        if laufend:
-            kennung, stand = laufend
-            antwort["sitzung"] = kennung
+        kennung, stand, laeuft = letzte_app(ort) or ("", {}, False)
+        if laeuft and stand.get("app"):         # was wirklich laeuft, auch wenn mc-start.json inzwischen anders ist
+            antwort["dienste"] = [{"befehl": "", **d} for d in stand["app"]]
+        for d in antwort["dienste"]:
+            d["antwortet"] = bool(d.get("port")) and port_offen(d["port"])
+        if not laeuft:
+            # Ein alter Abbruch zaehlt nicht mehr, sobald danach weitergebaut wurde.
+            seither = mc_sitzung.lies_json(os.path.join(pfad, "stand.json")).get("zeit") or 0
+            kaputt = stand.get("stand") not in (None, "gestoppt") and not stand.get("ok") and (stand.get("zeit") or 0) >= seither
+            antwort.update(zustand="abgebrochen" if kaputt else "aus", ausgabe=kennung if kaputt else "")
+        else:
+            stumm = [d for d in antwort["dienste"] if d.get("port") and not d["antwortet"]]
+            antwort.update(sitzung=kennung, ausgabe=kennung,
+                           zustand="startet" if not stand.get("app") else "gestoert" if stumm else "laeuft")
             haupt = next((d for d in stand.get("app") or [] if d.get("oeffnen") and d.get("port")), None)
             if haupt:
                 antwort.update(port=self.server.apps.port_fuer(kennung, haupt["port"]), pfad=haupt.get("pfad") or "")

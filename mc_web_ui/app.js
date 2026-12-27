@@ -49,7 +49,7 @@ function standText(s) {
   if (st === 'laeuft') return [s.art === 'app' && !s.stand.app ? 'startet' : 'läuft', 's-laeuft'];
   if (st === 'ansteht') return ['in der Warteschlange', ''];
   if (st === 'pause') return ['Pause', 's-wartet'];
-  if (st === 'fertig') return s.stand.ok === false ? ['beendet, unfertig', 's-schlecht'] : ['fertig', 's-gut'];
+  if (st === 'fertig') return s.stand.ok === false ? [s.art === 'app' ? 'abgebrochen' : 'beendet, unfertig', 's-schlecht'] : ['fertig', 's-gut'];
   return st === 'gestoppt' ? ['gestoppt', ''] : ['abgebrochen', 's-schlecht'];
 }
 function wann(sek) {
@@ -145,13 +145,13 @@ function zeigeStand() {
   const s = lauf, st = s.stand, text = st.hinter ? `wartet auf „${st.hinter}“` : standText(s)[0], unten = amEnde();
   $('titel').textContent = s.titel || 'Noch kein Auftrag'; $('titel').title = s.titel || '';
   $('unter').textContent = s.art === 'app' ? `${s.projekt}, ${text}` : `${s.projekt}, ${s.modell}, ${text}${s.auto ? ', selbstständig' : ''}`;
-  $('pause').hidden = !s.lebt || st.stand === 'wartet' || st.stand === 'ansteht' || s.art === 'app'; $('stopp').hidden = !s.lebt;
+  $('pause').hidden = !s.lebt || st.stand === 'wartet' || st.stand === 'ansteht' || s.art === 'app'; $('stopp').hidden = !s.lebt || s.art === 'app';
   $('pause').textContent = st.stand === 'pause' ? 'Weiter' : 'Pause';
   $('stopp').textContent = st.typ === 'auftrag' && st.stand === 'wartet' ? 'Beenden' : 'Stopp';
   $('loeschen').hidden = s.lebt; $('eingabe').hidden = s.art === 'app' || !(s.lebt || s.weiter);
   // Bauen und Starten schliessen sich aus: waehrend mc arbeitet, gehoeren ihm die Ports.
-  const ruht = !s.lebt || (st.stand === 'wartet' && st.typ === 'auftrag'), sicht = `${s.id}${st.stand}${st.typ || ''}${st.app ? 1 : 0}${s.lebt}`;
-  if (sicht !== appSicht) { appSicht = sicht; $('app-start').hidden = $('oeffnen').hidden = true; if (ruht || s.art === 'app') ladeApp(); }
+  const sicht = `${s.id}${st.stand}${st.typ || ''}${st.app ? 1 : 0}${s.lebt}`;
+  if (sicht !== appSicht) { appSicht = sicht; ladeApp(); }
   const frage = st.stand === 'wartet' && st.frage !== antwortet ? st : null;
   const knoepfe = frage && (frage.typ === 'freigabe' || frage.typ === 'plan');
   $('frage').hidden = !frage || frage.typ === 'auftrag';
@@ -166,20 +166,46 @@ function zeigeStand() {
     : frage.typ === 'frage' ? 'Deine Antwort' : 'Lieber anders: …';
   if (unten) $('verlauf').scrollTop = $('verlauf').scrollHeight;   // die Frage nimmt dem Verlauf Platz weg
 }
-let appSicht = '';
+let appSicht = '', appBild = '', appZeit = 0, appEndet = '';
+const appRuht = () => !lauf.lebt || (lauf.stand.stand === 'wartet' && lauf.stand.typ === 'auftrag');
 async function ladeApp() {
-  const id = offen, sicht = appSicht;
-  let d; try { d = await hole(`/api/s/${id}/app`); } catch { return; }
-  if (id !== offen || sicht !== appSicht) return;
-  $('oeffnen').hidden = !d.port;
+  clearTimeout(appZeit);
+  const id = offen; let d = null;
+  if (!id || $('app').hidden) return;
+  if (!document.hidden) try { d = await hole(`/api/s/${id}/app`); } catch { /* naechstes Mal */ }
+  if (id !== offen || $('app').hidden) return;
+  if (d) zeigeApp(d);
+  clearTimeout(appZeit); appZeit = setTimeout(ladeApp, d && (d.zustand === 'startet' || appEndet) ? 1000 : 5000);
+}
+function zeigeApp(d) {
+  if (d.sitzung !== appEndet) appEndet = '';
+  const an = !!d.sitzung, eigen = lauf.art === 'app', darf = !an && appRuht() && d.erlaubt && d.dienste.length > 0;
+  const falsch = d.fehler && d.herkunft === 'mc-start.json', bild = JSON.stringify([d, darf, appEndet, eigen]);
+  if (bild === appBild) return;                 // sonst verliert ein Knopf beim Auffrischen den Fokus
+  appBild = bild;
+  $('app-leiste').hidden = !an && !darf && !falsch;
+  const [text, klasse] = appEndet ? ['App wird beendet …', ''] : falsch && !an ? ['App lässt sich nicht starten', 's-schlecht']
+    : { laeuft: ['App läuft', 's-gut'], startet: ['App startet …', 's-laeuft'], gestoert: ['App läuft nicht richtig', 's-schlecht'],
+      abgebrochen: ['App hat sich beendet', 's-schlecht'], aus: ['App ist aus', ''] }[d.zustand];
+  $('app-stand').textContent = text; $('app-stand').className = klasse;
+  const mit = d.dienste.filter(x => x.port), belegt = mit.filter(x => x.antwortet).map(x => x.port);
+  $('app-dienste').textContent = falsch && !an ? d.fehler : an
+    ? mit.map(x => `${x.name} ${x.antwortet ? `auf Port ${x.port}` : d.zustand === 'startet' ? 'startet noch' : 'antwortet nicht'}`).join(', ')
+    : belegt.length ? `${belegt.length > 1 ? 'Ports' : 'Port'} ${belegt.join(' und ')} schon von einem anderen Programm belegt` : '';
+  $('oeffnen').hidden = !d.port || !!appEndet;
   if (d.port) $('oeffnen').href = `${location.protocol}//${location.host.replace(/:\d+$/, '')}:${d.port}/${d.pfad}`;
-  $('app-start').hidden = !!d.sitzung || !d.erlaubt || !d.dienste.length;
-  $('app-start').title = d.dienste.map(x => `${x.name}: ${x.befehl}`).join('\n');
-  if (d.fehler && d.herkunft === 'mc-start.json') melde(d.fehler);
+  $('app-stopp').hidden = !an; $('app-stopp').disabled = !!appEndet;
+  $('app-ausgabe').hidden = eigen || !d.ausgabe; $('app-ausgabe').onclick = () => { location.hash = d.ausgabe; };
+  $('app-stopp').onclick = async () => {
+    appEndet = d.sitzung; appBild = ''; zeigeApp(d);
+    try { await hole(`/api/s/${d.sitzung}/senden`, { art: 'stopp' }); } catch (f) { appEndet = ''; melde(f.message); }
+    ladeApp();
+  };
+  $('app-start').hidden = !darf; $('app-start').title = d.dienste.map(x => `${x.name}: ${x.befehl}`).join('\n');
 }
 $('app-start').onclick = async () => {
   $('app-start').disabled = true;
-  try { const d = await hole(`/api/s/${offen}/app`, {}); await ladeListe(); location.hash = d.id; } catch (f) { melde(f.message); }
+  try { const d = await hole(`/api/s/${offen}/app`, {}); if (lauf.art === 'app') location.hash = d.id; await ladeListe(); await ladeApp(); } catch (f) { melde(f.message); }
   $('app-start').disabled = false;
 };
 async function folge(id, ab) {
@@ -208,7 +234,7 @@ async function folge(id, ab) {
 function oeffne() {
   const id = location.hash.slice(1);
   if ($('app').hidden || id === offen) return;
-  offen = id; leereAnhaenge(); antwortet = ''; appSicht = ''; $('app-start').hidden = $('oeffnen').hidden = true;
+  offen = id; leereAnhaenge(); antwortet = ''; appSicht = appBild = appEndet = ''; $('app-leiste').hidden = true;
   $('app').classList.toggle('offen', !!id); $('lauf').hidden = !id; $('leer').hidden = !!id;
   zeigeListe();
   if (id) { $('titel').textContent = ''; $('unter').textContent = 'Lädt …'; $('frage').hidden = true; zeigeReiter('verlauf'); folge(id, -1); } else if (abbruch) abbruch.abort();
@@ -267,7 +293,7 @@ async function antworte(text) {
 $('ja').onclick = () => antworte('ja');
 $('nein').onclick = () => antworte('nein');
 $('pause').onclick = async () => { const w = lauf.stand.stand === 'pause'; if (await sende(w ? 'weiter' : 'pause') && !w) melde('mc hält nach dem laufenden Schritt an.'); };
-$('stopp').onclick = () => { if (lauf.art === 'app' || $('stopp').textContent === 'Beenden') sende('stopp'); else $('stopp-dialog').showModal(); };
+$('stopp').onclick = () => { if ($('stopp').textContent === 'Beenden') sende('stopp'); else $('stopp-dialog').showModal(); };
 $('stopp-dialog').onclose = () => { if ($('stopp-dialog').returnValue === 'ja') sende('stopp'); $('stopp-dialog').returnValue = ''; };
 $('loeschen').onclick = () => $('loesch-dialog').showModal();
 $('loesch-dialog').onclose = async () => {

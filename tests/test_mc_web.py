@@ -312,9 +312,12 @@ def test_app_laeuft_hinter_der_anmeldung_und_endet_mit_stopp(web, heim):
     keks = anmelden(web)
     d = web(f"/api/s/{bau.id}/app", keks=keks)[1]
     assert d["erlaubt"] and not d["sitzung"] and d["dienste"][0]["port"] == port
+    assert d["zustand"] == "aus" and not d["dienste"][0]["antwortet"]
     kennung = web(f"/api/s/{bau.id}/app", {}, keks=keks)[1]["id"]
     assert web(f"/api/s/{bau.id}/app", {}, keks=keks)[1]["id"] == kennung, "zweimal gestartet"
     tor = warte(lambda: web(f"/api/s/{bau.id}/app", keks=keks)[1]["port"], 20)
+    d = web(f"/api/s/{bau.id}/app", keks=keks)[1]
+    assert d["zustand"] == "laeuft" and d["ausgabe"] == kennung and d["dienste"][0]["antwortet"]
 
     def hole(**kopf):
         c = http.client.HTTPConnection("127.0.0.1", tor, timeout=10)
@@ -331,6 +334,26 @@ def test_app_laeuft_hinter_der_anmeldung_und_endet_mit_stopp(web, heim):
     warte(lambda: not mc_sitzung.lebt(os.path.join(mc_sitzung.ordner(), kennung)), 15)
     import mc
     assert not mc._port_offen(port), "App laeuft nach dem Stopp weiter"
+    assert web(f"/api/s/{bau.id}/app", keks=keks)[1]["zustand"] == "aus", "gewollt beendet ist kein Abbruch"
+    bau.ende()
+
+
+def test_app_zustand_nennt_abbruch_und_stummen_dienst(web, heim):
+    port, ort = freier_port(), heim / "projekte" / "alpha"
+    (ort / "mc-start.json").write_text(json.dumps({"dienste": [{"name": "web", "befehl": "python3 dienst.py", "port": port}]}))
+    bau, keks = mc_sitzung.Sitzung(os.path.realpath(ort), "m", False), anmelden(web)
+    zustand = lambda: web(f"/api/s/{bau.id}/app", keks=keks)[1]
+    app = mc_sitzung.Sitzung(os.path.realpath(ort), "", True, app=True)
+    assert zustand()["zustand"] == "startet"
+    app.app([{"name": "web", "port": port, "oeffnen": True, "pfad": ""}])
+    d = zustand()
+    assert d["zustand"] == "gestoert" and d["dienste"][0]["name"] == "web" and not d["dienste"][0]["antwortet"]
+    app.ende(ok=False)
+    d = zustand()
+    assert d["zustand"] == "abgebrochen" and d["ausgabe"] == app.id and not d["sitzung"]
+    time.sleep(0.01)
+    bau._setze("laeuft")
+    assert zustand()["zustand"] == "aus", "nach neuem Bauen zaehlt der alte Abbruch nicht mehr"
     bau.ende()
 
 
