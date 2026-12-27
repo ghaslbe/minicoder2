@@ -399,6 +399,17 @@ python3 mc.py --check --plan --max-steps 60 "Erstelle ... und pruefe es wirklich
   es das Bildschirmfoto dazu (erkannt über die Modell-Angaben des Servers;
   `MC_VISION=1`/`0` erzwingt es bzw. schaltet es ab).
 
+  **Fremde Webseiten (`--web`):** Ohne diesen Schalter öffnet `browser_check`
+  nur lokale Adressen. Mit `--web` (oder `MC_WEB=1`) darf es auch öffentliche
+  Seiten öffnen, bedienen und mit `"save":"news.png"` ein Bild im Projekt
+  ablegen, z.B. `mc.py --web "Such auf Wikipedia Claude Shannon und speichere
+  einen Screenshot"`. Der Browser startet mit leerem Profil, also ohne deine
+  Anmeldungen; Downloads, Geräte im eigenen Netz und Rückfragen fremder Seiten
+  werden abgelehnt. Seitentext wird dem Modell als fremder Inhalt gekennzeichnet,
+  dem es nicht folgen soll. Das senkt das Risiko untergeschobener Anweisungen,
+  schließt es aber nicht aus. Sicherheitsabfragen umgeht `mc` nicht (DuckDuckGo
+  zeigte im Test eine). `--no-net` hat Vorrang.
+
 ### Verbose-Modus
 
 Mit `-v` / `--verbose` (oder `MC_VERBOSE=1`) gibt `mc` passive Statuszeilen aus —
@@ -530,6 +541,7 @@ String), `proxy`, `ca_bundle`, `check`, `fence`, `verbose`, `max_steps`,
 | `MC_MAX_STEPS_GROWTH` | `2` | Wird das Limit knapp und das Modell schreibt noch neue Änderungen, wächst es um je die Hälfte, höchstens bis zu diesem Faktor; `1` = nie |
 | `MC_FINISH_GRACE_STEPS` | `3`                 | Zugabe aufs Schrittlimit je Abschluss-Nachfrage (Check, Plan, Notizen, Diff-Review); `0` = keine |
 | `MC_BROWSER` | automatisch gefunden      | Pfad zum Browser für `browser_check`; `0` = Browser-Check aus |
+| `MC_WEB` | `0`                        | `1` (oder `--web`) = `browser_check` darf auch fremde Webseiten öffnen |
 | `MC_VISION` | `auto`                    | Bildschirmfotos an das Modell mitgeben: `auto` = wenn der Server es als bildfähig ausweist, sonst `1`/`0` |
 | `MC_NET` | `1`                        | Internet für Kommandos des Modells; `0` (oder `--no-net`) = nur lokale Adressen |
 | `MC_SANDBOX` | `1`                    | Projektgrenze unter macOS per `sandbox-exec` durchsetzen; `0` = aus |
