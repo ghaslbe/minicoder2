@@ -135,6 +135,55 @@ lässt die `frequency_penalty` weg. Je ein Lauf, Qwen4 zwei:
 - Tok/s ist der Mittelwert aus Splashs eigenem Log. Die Oberflächen wurden
   nicht im Browser geöffnet. Details: `blog.md`, Kapitel 92.
 
+### Langer Belastungstest: 41 Wünsche an dieselbe App (Muse Glimmer, Dezember 2026)
+
+Kein Vergleich, sondern ein Dauertest mit einem Modell: `Muse-Glimmer-1.5-30B-MLX-4bit`
+über Splash auf dem M5 Max baute die Personenverwaltung aus dem Benchmark weiter
+aus. 41 einfach formulierte Wünsche liefen nacheinander durch `po.py` und `mc.py`,
+ohne Internet und ohne Hilfe am Code. Danach folgten drei Runden, in denen das
+Modell gemeldete Fehler selbst behob. Es bekam dafür nur Beschreibungen wie von
+einem Benutzer.
+
+| | |
+|---|---:|
+| Läufe (41 Wünsche + 3 Fehlerrunden) | 44 |
+| Reine Laufzeit | 15,1 h |
+| Schritte | 7.253 |
+| Token, fast alles wiederholte Eingabe | 461 Mio. |
+| Code der App ohne Tests | rund 51.600 Zeilen |
+| Eigene Tests der App | 1.455 |
+
+| Abschnitt | Prüfung | Dauer je Wunsch (Median) | Schritte (Median) |
+|---|---|---:|---:|
+| Wunsch 1–33 | eigene Tests + Standardprüfung | 8 min | 83 |
+| Wunsch 34–41 | zusätzlich `--abnahme` | 44 min | 288 |
+
+Der Unterschied kommt nicht allein von der Abnahme: Die späteren Wünsche waren auch
+schwerer und die App größer.
+
+**Erkenntnisse:**
+
+- **Kein Wunsch blieb liegen.** 38 von 41 bestanden die Standardprüfung ohne
+  Nachbessern, zwei brauchten eine Runde, einer musste nach dem Schrittlimit
+  fortgesetzt werden.
+- **Grüne Tests heißen nicht fehlerfrei.** Die unabhängige Abnahme fand bei sechs
+  von acht Wünschen noch Fehler, obwohl die eigenen Tests vorher grün waren.
+- **Auch die Abnahme übersieht etwas.** In den Diagrammen waren die größten Balken
+  oben abgeschnitten, 41, 40 und 39 sahen gleich hoch aus. Über 1.400 Tests und die
+  Abnahme fanden das nicht, erst der Blick auf das Bild. Als der Fehler benannt
+  war, prüfte die Abnahme ihn mit Pixelzahlen nach.
+- **Fehler beheben klappt nach Beschreibung.** Alle 19 Punkte aus den drei
+  Fehlerrunden sind behoben und einzeln nachgeprüft, ohne Hinweis auf die Ursache.
+- **Ein langer Lauf findet auch Fehler im Werkzeug.** `po.py` verlor einen
+  Planschritt, deshalb starteten Abläufe in der App nie. Das lag nicht am Modell.
+- **Eigene Messwerte des Modells nachmessen.** Für die Namenssuche bei 50.000
+  Personen meldete es 62 s vorher und 0,6 s nachher, die Nachmessung ergab 24,5
+  und 0,46 s (die alte Fassung dabei auf der schon umgestellten Datenbank).
+
+Einschränkung: ein Modell, ein Durchgang. Die Wünsche 1–25 und 28 sind nur mit der
+Standardprüfung geprüft, dort können noch Fehler stecken. Die ganze Geschichte samt
+bekannter Reste steht in `blog.md`, Kapitel 92.
+
 ### Was kostet „lokal" wirklich? (Strom)
 
 „Lokal = kostenlos" gilt nur, wenn der Rechner ohnehin läuft. Rechnet man den

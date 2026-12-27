@@ -1126,8 +1126,8 @@ Hinweis: Realistisch wird das erst mit ausreichend großem **Kontextfenster** de
 Servers (`num_ctx`, siehe oben) — bei kleinem Default „vergisst" das Modell bei
 vielen Dateien früh Angelegtes.
 
-Messungen mit vielen Modellen (dieselbe App von zwei Dutzend Modellen, Stromkosten,
-gemietete GPUs) stehen in [`docs/modellvergleich.md`](docs/modellvergleich.md).
+Messungen mit vielen Modellen (dieselbe App von zwei Dutzend Modellen, ein
+Belastungstest mit 41 Wünschen, Stromkosten, gemietete GPUs) stehen in [`docs/modellvergleich.md`](docs/modellvergleich.md).
 
 ## Verfügbare Modelle
 
@@ -1304,6 +1304,11 @@ Minuten fand die Abnahme alle drei schweren Fehler, die vorher eine Pruefung
 von Hand gefunden hatte, und zwei weitere, die dabei uebersehen worden waren.
 Die Kopie enthaelt auch die Daten des Projekts; sie wird danach geloescht.
 
+Im [langen Belastungstest](docs/modellvergleich.md#langer-belastungstest-41-wünsche-an-dieselbe-app-muse-glimmer-dezember-2026)
+fand die Abnahme bei sechs von acht Wuenschen Fehler trotz gruener Tests. Sie
+uebersah aber abgeschnittene Balken in einem Diagramm: Grafische Ergebnisse
+zusaetzlich selbst ansehen.
+
 Wichtige Optionen (siehe `python3 po.py --help` fuer alle):
 
 | Option | Bedeutung |
@@ -1455,6 +1460,6 @@ oder Kosten. Details im Haftungsausschluss in der `LICENSE`-Datei.
 | `mc_start.py` | Liest `mc-start.json` oder erkennt, wie ein Projekt gestartet wird (`mc.py --start`) |
 | `mc_web.py`, `mc_web_ui/`, `mc_sitzung.py` | Weboberfläche für laufende Sitzungen und das Mitschreiben dafür (optional, `mc.py` läuft auch ohne) |
 | `docs/screenshots/` | Bilder für diese README (Terminal-Sitzungen von `mc.py` und `po.py`, Vergleich mit und ohne Design-Skill) |
-| `docs/modellvergleich.md` | Messungen mit vielen Modellen: CRUD-Benchmark, Stromkosten, gemietete GPUs |
+| `docs/modellvergleich.md` | Messungen mit vielen Modellen: CRUD-Benchmark, Belastungstest mit 41 Wünschen, Stromkosten, gemietete GPUs |
 | `mc_skills/` | Mitgelieferte Skills, u. a. `design.md` (Gestaltungsauftrag) und `crud-personen.md` (Benchmark-Aufgabe) |
 | `LICENSE`          | MIT-Lizenz + Haftungsausschluss              |

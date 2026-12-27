@@ -8376,11 +8376,14 @@ steckt in dem, was sie nicht sah. Jede Pruefstufe fand Fehler, die alle davor
 durchgelassen hatten:
 
 1. **Eigene Tests und Standardpruefung:** 38 von 41 Wuenschen gingen ohne
-   Nachbessern durch, zwei brauchten eine Runde, einer lief ins Schrittlimit und
-   wurde fortgesetzt.
+   Nachbessern durch, zwei brauchten eine Runde. Zwei Laeufe endeten am
+   Schrittlimit: Die Schlagworte waren da schon fertig, der Papierkorb wurde
+   fortgesetzt.
 2. **Unabhaengige Abnahme**, ab Wunsch 34: Bei sechs von acht Wuenschen fand sie
-   Fehler, die Muse danach behob. Nur Diagramme und Jahreskalender waren sofort
-   sauber.
+   Fehler. Die meisten behob Muse sofort; bei Zeitreise, Statistik und Tempo blieb
+   nach den erlaubten Runden je ein Punkt offen und kam in die Fehlerrunden. Beim
+   Offline-Betrieb endete die dritte Abnahme ohne Bericht. Nur Diagramme und
+   Jahreskalender blieben ohne Befund, die Diagramme zu Unrecht (Punkt 4).
 3. **Nachrechnen mit vorher festgelegtem Ergebnis:** Serientermine, Prognose, Pivot
    und Offline-Konflikte stimmten. Formeln und Ablaeufe nicht: `9^9^9^9` blockierte
    das Speichern aller Personen, Ablaeufe starteten nie (Letzteres wegen eines
