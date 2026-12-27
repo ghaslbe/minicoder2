@@ -1653,9 +1653,30 @@ Auftrag. Das Modell kennt das bisherige Gespräch, auch nach einem Neustart des
 Rechners. Das geht für Projekte in den freigegebenen Ordnern. **Löschen**
 entfernt eine beendete Sitzung; die Dateien im Projekt bleiben.
 
+**Tagesstatistik:** Unten links zeigt **Statistik**, wie viele Token pro Tag
+gesendet, neu gelesen und empfangen wurden, dazu Anfragen, Läufe und Modellzeit,
+aufgeteilt nach Projekt und Modell. Im Terminal:
+
+```bash
+python3 mc.py --statistik        # letzte 7 Tage
+python3 mc.py --statistik 30
+```
+
+![Tagesstatistik in der Weboberfläche](docs/screenshots/mc-web-statistik.png)
+
+Über **Vergleichspreis eintragen** gibst du pro Modell an, was es bei einem
+Anbieter kosten würde. Dann steht überall dabei, wie viel du gegenüber diesem Preis
+gespart hast (ohne Strom). Viele Anbieter berechnen wiederholte Eingabe günstiger;
+trag diesen Preis mit ein, sonst ist die Ersparnis zu hoch angesetzt.
+
+Gezählt wird, was der Modell-Server nach jeder Antwort meldet, auch für `po.py`
+und Läufe im Terminal; abgebrochene Anfragen fehlen. Die Zahlen liegen ohne
+Inhalte unter `~/.mc/verbrauch/`, eine Datei pro Tag.
+
 `mc.py` legt jeden Lauf unter `~/.mc/sitzungen/<Datum-Uhrzeit-Kürzel>/` ab, nur
 für dich lesbar. Sitzungen aus der Oberfläche bleiben, bis du sie löschst, von
-Läufen im Terminal die letzten 60. `MC_SITZUNG=0` schaltet das ab. Rückfragen von
+Läufen im Terminal die letzten 60. `MC_SITZUNG=0` schaltet das und die
+Statistik ab. Rückfragen von
 `po.py` selbst erscheinen dort noch nicht, wohl aber die `mc.py`-Läufe, die es
 startet.
 
@@ -1688,6 +1709,7 @@ oder Kosten. Details im Haftungsausschluss in der `LICENSE`-Datei.
 | `README.md`        | Diese Datei                                  |
 | `requirements.txt` | Abhängigkeiten (keine — nur Stdlib-Hinweis)  |
 | `mc_konf.py` | Einstellungen pro Projekt (`mc.json`) samt Bestätigung heikler Werte |
+| `mc_verbrauch.py` | Tagesstatistik der Token (`mc.py --statistik` und Weboberfläche) |
 | `mc_start.py` | Liest `mc-start.json` oder erkennt, wie ein Projekt gestartet wird (`mc.py --start`) |
 | `mc_web.py`, `mc_web_ui/`, `mc_sitzung.py` | Weboberfläche für laufende Sitzungen und das Mitschreiben dafür (optional, `mc.py` läuft auch ohne) |
 | `docs/screenshots/` | Bilder für diese README (Terminal-Sitzungen von `mc.py` und `po.py`, Vergleich mit und ohne Design-Skill) |

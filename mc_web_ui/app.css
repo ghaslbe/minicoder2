@@ -64,6 +64,42 @@ form label { display: block; margin: 16px 0 4px; font-size: 14px; font-weight: 6
 .s-laeuft { color: var(--accent); } .s-wartet { color: var(--warn); font-weight: 650; }
 .s-gut { color: var(--success); } .s-schlecht { color: var(--danger); }
 
+.leiste footer { display: flex; justify-content: space-between; }
+.statistik { height: 100%; display: flex; flex-direction: column; min-height: 0; }
+.statistik .kopf { border-bottom: 1px solid var(--border); }
+.statistik .kopf h2 { flex: 1; }
+.statistik h3 { margin: 24px 0 12px; font-size: 15px; font-weight: 650; }
+.statistik .rolle > h3:first-child { margin-top: 0; }
+.st-wahl { display: flex; gap: 8px; }
+.st-wahl select { width: auto; font-size: 14px; }
+.diagramm { position: relative; max-width: 960px; display: grid; grid-template-columns: auto minmax(0, 1fr); column-gap: 8px; font-size: 12px; color: var(--muted); font-variant-numeric: tabular-nums; }
+.d-achse { position: relative; height: 200px; }
+.d-achse span { position: absolute; right: 0; transform: translateY(50%); white-space: nowrap; }
+.d-feld { position: relative; height: 200px; display: flex; }
+.d-feld i { position: absolute; left: 0; right: 0; border-top: 1px solid var(--border); }
+.d-feld button { position: relative; flex: 1; min-width: 0; min-height: 0; height: 100%; padding: 0 1px; border: 0; border-radius: 0; background: none; display: flex; align-items: flex-end; justify-content: center; }
+.d-feld button:hover { background: color-mix(in srgb, var(--text) 5%, transparent); }
+.d-feld b { width: 100%; max-width: 24px; border-radius: 4px 4px 0 0; background: color-mix(in srgb, var(--accent) 58%, var(--surface)); }
+.d-feld button:hover b, .d-feld [aria-pressed=true] b { background: var(--accent); }
+.d-namen { grid-column: 2; display: flex; padding-top: 4px; }
+.d-namen span { flex: 1; min-width: 0; display: flex; justify-content: center; white-space: nowrap; }
+.d-namen.eng span:last-child { justify-content: flex-end; }
+.d-namen [aria-current] { color: var(--text); font-weight: 650; }
+.d-tipp { position: absolute; z-index: 2; bottom: calc(100% - 40px); padding: 8px 12px; border: 1px solid var(--border); border-radius: var(--r1); background: var(--bg); color: var(--muted); box-shadow: var(--shadow); font-size: 13px; pointer-events: none; white-space: nowrap; }
+.d-tipp strong { display: block; color: var(--text); }
+.zahlen { max-width: 960px; display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 16px 24px; }
+.zahlen dt { font-size: 13px; color: var(--muted); }
+.zahlen dd { margin: 0; font-size: 26px; line-height: 1.25; font-weight: 600; letter-spacing: -.02em; white-space: nowrap; }
+.zahlen dd small { display: block; font-size: 13px; font-weight: 400; letter-spacing: 0; white-space: normal; }
+.teile { max-width: 960px; display: grid; grid-template-columns: repeat(auto-fit, minmax(min(380px, 100%), 1fr)); gap: 0 32px; }
+.breit { overflow-x: auto; }
+#st-preis { margin-top: 16px; }
+#preis-dialog p { margin-top: 8px; }
+.statistik table { width: 100%; border-collapse: collapse; font-size: 14px; }
+.statistik th, .statistik td { padding: 8px 0 8px 16px; border-bottom: 1px solid var(--border); text-align: right; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.statistik th { font-size: 13px; font-weight: 400; color: var(--muted); }
+.statistik :is(th, td):first-child { padding-left: 0; text-align: left; }
+.teile :is(th, td):first-child { max-width: 0; width: 60%; overflow: hidden; text-overflow: ellipsis; }
 .blatt { min-width: 0; min-height: 0; background: var(--surface); }
 .leer { height: 100%; display: grid; place-content: center; gap: 8px; padding: 24px; text-align: center; }
 .lauf { position: relative; height: 100%; display: flex; flex-direction: column; min-height: 0; }
@@ -160,6 +196,9 @@ summary { min-height: 32px; font-weight: 600; font-size: 14px; cursor: pointer; 
   .kopf { flex-wrap: wrap; }
   #belegt-dialog .dialog-knoepfe { flex-direction: column-reverse; }
   #belegt-dialog .dialog-knoepfe button { width: 100%; min-height: 48px; }
+  .statistik .kopf { flex-wrap: wrap; }
+  .st-wahl { width: 100%; } .st-wahl select { flex: 1; font-size: 16px; }
+  .zahlen { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .kopf-text { flex-basis: calc(100% - 60px); }
   .kopf-knoepfe:not(:has(> :not([hidden]))) { display: none; }
   .kopf-knoepfe { width: 100%; }

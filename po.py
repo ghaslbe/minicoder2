@@ -15,6 +15,7 @@ import io
 import json
 import os
 import re
+import time
 import urllib.error
 import urllib.request
 
@@ -208,6 +209,9 @@ def _extra_headers():
     return out
 
 
+_PROJEKT = ""       # setzt main(); als Bibliothek (vibelove) zaehlt po.py nicht mit
+
+
 def _call_llm(messages, base_url, model, api_key, timeout=600, max_tokens=None,
               _token_field="max_tokens", think=True, on_event=None):
     url = f"{base_url.rstrip('/')}/chat/completions"
@@ -228,6 +232,7 @@ def _call_llm(messages, base_url, model, api_key, timeout=600, max_tokens=None,
         headers["Authorization"] = f"Bearer {api_key}"
     headers.update(_extra_headers())
     req = urllib.request.Request(url, data=data, headers=headers, method="POST")
+    begonnen = time.monotonic()
     try:
         if on_event:
             on_event({'type': 'phase', 'phase': 'waiting'})
@@ -251,6 +256,12 @@ def _call_llm(messages, base_url, model, api_key, timeout=600, max_tokens=None,
                              max_tokens=max_tokens, _token_field="max_completion_tokens",
                              think=think, on_event=on_event)
         raise urllib.error.HTTPError(e.url, e.code, e.msg, e.headers, io.BytesIO(raw)) from e
+    if _PROJEKT and isinstance(obj.get("usage"), dict):
+        try:
+            import mc_verbrauch        # optional: Tagesstatistik
+            mc_verbrauch.merke(model, _PROJEKT, obj["usage"], time.monotonic() - begonnen)
+        except ImportError:
+            pass
     return obj["choices"][0]["message"]["content"]
 
 
@@ -929,6 +940,8 @@ def _main():
     ap.add_argument("--nur-abnahme", action="store_true",
                      help="nichts bauen: das vorhandene Projekt gegen den angegebenen Wunsch abnehmen und berichten")
     args = ap.parse_args()
+    global _PROJEKT
+    _PROJEKT = os.path.abspath(args.dir)
 
     if args.nur_abnahme:
         if not args.wunsch:

@@ -13,6 +13,7 @@ WURZEL = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, WURZEL)
 import mc_sitzung  # noqa: E402
 import mc_start  # noqa: E402
+import mc_verbrauch  # noqa: E402
 import mc_web  # noqa: E402
 
 pytestmark = pytest.mark.skipif(mc_sitzung.fcntl is None, reason="nur POSIX")
@@ -677,3 +678,47 @@ def test_oberflaeche_fragt_bei_belegtem_ordner(web, heim, monkeypatch):
     assert web(*wege[0], keks=keks)[0] == 200
     a.ende()
     offen.ende()
+
+
+def test_statistik_zaehlt_je_tag_projekt_und_modell(web, heim, monkeypatch, capsys):
+    usage = {"prompt_tokens": 1000, "completion_tokens": 50, "prompt_tokens_details": {"cached_tokens": 900}}
+    mc_verbrauch.merke("a/Muse", "/x/alpha", usage, 2.5, "lauf-1")
+    assert not os.path.exists(mc_verbrauch.ordner()), "MC_SITZUNG=0 schaltet auch die Statistik ab"
+    monkeypatch.setenv("MC_SITZUNG", "1")
+    for lauf, projekt in (("lauf-1", "/x/alpha"), ("lauf-1", "/x/alpha/"), ("lauf-2", "/y/beta")):
+        mc_verbrauch.merke("a/Muse", projekt, usage, 2.5, lauf)
+    mc_verbrauch.merke("Muse", "/y/beta", {"prompt_tokens": None, "completion_tokens": 7}, 1)     # po.py, karger Server
+    mc_verbrauch.merke("Muse", "/y/beta", None, 1)                                                # stoert nie
+    pfad = os.path.join(mc_verbrauch.ordner(), time.strftime("%Y-%m-%d") + ".jsonl")
+    with open(pfad, "a") as f:
+        f.write("halbe Zeile {\n[1]\n")
+    assert os.stat(pfad).st_mode & 0o777 == 0o600
+    assert web("/api/statistik")[0] == 401
+    tage = web("/api/statistik?tage=30", keks=anmelden(web))[1]["tage"]
+    heute = tage[-1]
+    assert len(tage) == 30 and tage[0]["anfragen"] == 0 and heute["tag"] == time.strftime("%Y-%m-%d")
+    assert (heute["anfragen"], heute["gesendet"], heute["cache"], heute["empfangen"], heute["laeufe"]) == (4, 3000, 2700, 157, 2)
+    assert [(p["name"], p["gesendet"]) for p in heute["projekte"]] == [("alpha", 2000), ("beta", 1000)]
+    assert [m["name"] for m in heute["modelle"]] == ["Muse"]
+    mc_verbrauch.drucke()
+    assert "3.000" in capsys.readouterr().out
+    keks = anmelden(web)
+    assert heute["gespart"] is None and web("/api/preis", {"modell": "Muse", "ein": 1, "aus": 2})[0] == 401
+    for falsch in ({"modell": "", "ein": 1, "aus": 2}, {"modell": "Muse", "ein": "viel", "aus": 2}, {"modell": "Muse", "ein": 1}, {"modell": "Muse", "ein": -1, "aus": 2}):
+        assert web("/api/preis", falsch, keks=keks)[0] == 400
+    gespart = lambda: web("/api/statistik", keks=keks)[1]["tage"][-1]["gespart"]
+    assert web("/api/preis", {"modell": "a/Muse", "ein": 100, "aus": 1000}, keks=keks)[0] == 200
+    assert gespart() == pytest.approx(3000 * 100 / 1e6 + 157 * 1000 / 1e6)
+    web("/api/preis", {"modell": "Muse", "ein": 100, "aus": 1000, "cache": 10}, keks=keks)
+    assert gespart() == pytest.approx(300 * 100 / 1e6 + 2700 * 10 / 1e6 + 157 * 1000 / 1e6)
+    mc_verbrauch.drucke()
+    assert "0,21 $ gespart" in capsys.readouterr().out
+    web("/api/preis", {"modell": "Muse"}, keks=keks)
+    assert gespart() is None
+
+
+def test_statistik_zaehlt_gleichzeitige_laeufe_vollstaendig(heim, monkeypatch):
+    monkeypatch.setenv("MC_SITZUNG", "1")
+    faeden = [threading.Thread(target=lambda: [mc_verbrauch.merke("m", "p", {"prompt_tokens": 1}, 0) for _ in range(100)]) for _ in range(8)]
+    [f.start() for f in faeden]; [f.join() for f in faeden]
+    assert mc_verbrauch.tage(1)[0]["gesendet"] == 800

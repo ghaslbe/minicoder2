@@ -34,6 +34,7 @@ from urllib.parse import parse_qs, urlsplit
 import mc_konf
 import mc_sitzung
 import mc_start
+import mc_verbrauch
 
 HIER = os.path.dirname(os.path.abspath(__file__))
 OBERFLAECHE = {"/": ("index.html", "text/html"), "/app.css": ("app.css", "text/css"),
@@ -602,6 +603,9 @@ class Anfrage(http.server.BaseHTTPRequestHandler):
             return self._fehler(401, "Bitte anmelden.")
         if teile.path == "/api/uebersicht":
             return self._json({"sitzungen": sitzungen()})
+        if teile.path == "/api/statistik":
+            tage = parse_qs(teile.query).get("tage", ["7"])[0]
+            return self._json({"tage": mc_verbrauch.tage(int(tage) if tage.isdigit() else 7), "preise": mc_verbrauch.preise()})
         if teile.path == "/api/ordner":
             ort = parse_qs(teile.query).get("ort", [""])[0]
             if not ort and len(self.server.projekte.wurzeln) == 1:
@@ -735,6 +739,12 @@ class Anfrage(http.server.BaseHTTPRequestHandler):
                 return self._json({"ort": self.server.projekte.neu(str(daten.get("ort") or ""), str(daten.get("neu") or ""))})
             except (ValueError, OSError) as e:
                 return self._fehler(400, str(e))
+        if self.path == "/api/preis":
+            try:
+                mc_verbrauch.setze_preis(*(daten.get(k) for k in ("modell", "ein", "aus", "cache")))
+            except (ValueError, OSError) as e:
+                return self._fehler(400, str(e))
+            return self._json({"ok": True})
         if self.path == "/api/konf":
             ort, werte = str(daten.get("ort") or ""), daten.get("werte")
             if not self.server.projekte.startbar(ort) or not isinstance(werte, dict):

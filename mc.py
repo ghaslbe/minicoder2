@@ -72,6 +72,10 @@ except ImportError:
     mc_sitzung = None
 SITZUNG = None
 try:
+    import mc_verbrauch  # optional: Tagesstatistik der Token
+except ImportError:
+    mc_verbrauch = None
+try:
     import mc_start    # optional: --start und die Startbeschreibung mc-start.json
 except ImportError:
     mc_start = None
@@ -994,6 +998,7 @@ def _chat_once(messages, model, tools=None):
     LAST_REASONING_CHARS = 0
     LAST_COMPLETION_TOKENS = 0
     req = urllib.request.Request(url, data=data, headers=headers, method="POST")
+    begonnen = time.monotonic()
     parts = []
     calls = {}
     reasoning_parts = {}
@@ -1105,6 +1110,9 @@ def _chat_once(messages, model, tools=None):
                     usage = obj["usage"]
         if usage:
             account_usage(usage)
+            if mc_verbrauch:
+                mc_verbrauch.merke(model, PROJECT_ROOT or os.getcwd(), usage, time.monotonic() - begonnen,
+                                   SITZUNG.id if SITZUNG else f"pid-{os.getpid()}")
             LAST_COMPLETION_TOKENS = usage.get("completion_tokens") or 0
         diagnostic_status = finish_reason or "eof_without_finish"
     except urllib.error.HTTPError as e:
@@ -7790,10 +7798,17 @@ def main():
     ap.add_argument("--web", action=argparse.BooleanOptionalAction, default=WEB,
                     help="browser_check darf auch fremde Webseiten oeffnen, bedienen und fotografieren "
                          "(Standard: nur lokale Adressen; --no-net hat Vorrang)")
+    ap.add_argument("--statistik", nargs="?", type=int, const=7, metavar="TAGE",
+                    help="Token, Anfragen und Modellzeit der letzten Tage anzeigen (Standard 7) und beenden")
     ap.add_argument("--start", action="store_true",
                     help="das fertige Projekt starten (mc-start.json oder erkannte Dienste), Ctrl-C beendet es")
     ap.add_argument("--yes", action="store_true", help="Alle Aktionen ohne Rueckfrage ausfuehren")
     args = ap.parse_args()
+    if args.statistik is not None:
+        if not mc_verbrauch:
+            ap.error("--statistik braucht mc_verbrauch.py neben mc.py")
+        mc_verbrauch.drucke(args.statistik)
+        return
     if args.tool_mode not in ("text", "native"):
         ap.error("tool_mode muss text oder native sein")
     if args.context_length < 0:

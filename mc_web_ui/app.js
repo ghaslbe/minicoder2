@@ -234,13 +234,112 @@ async function folge(id, ab) {
 function oeffne() {
   const id = location.hash.slice(1);
   if ($('app').hidden || id === offen) return;
-  offen = id; leereAnhaenge(); antwortet = ''; appSicht = appBild = appEndet = ''; $('app-leiste').hidden = true;
-  $('app').classList.toggle('offen', !!id); $('lauf').hidden = !id; $('leer').hidden = !!id;
+  offen = id; clearTimeout(appZeit); clearTimeout(statUhr); leereAnhaenge(); antwortet = ''; appSicht = appBild = appEndet = ''; $('app-leiste').hidden = true;
+  $('app').classList.toggle('offen', !!id); $('lauf').hidden = !id || id === 'statistik'; $('leer').hidden = !!id; $('statistik').hidden = id !== 'statistik';
+  $('zur-statistik').setAttribute('aria-current', String(id === 'statistik'));
   zeigeListe();
+  if (id === 'statistik') { if (abbruch) abbruch.abort(); statTag = ''; ladeStatistik(); return; }
   if (id) { $('titel').textContent = ''; $('unter').textContent = 'Lädt …'; $('frage').hidden = true; zeigeReiter('verlauf'); folge(id, -1); } else if (abbruch) abbruch.abort();
 }
 window.addEventListener('hashchange', oeffne);
 $('zurueck').onclick = () => { location.hash = ''; };
+
+/* ---------- Statistik ---------- */
+let statUhr = 0, statTag = '', statDaten = [], statPreise = {};
+const dollar = n => new Intl.NumberFormat('de-DE', { style: 'currency', currency: 'USD' }).format(n);
+const kurz = n => new Intl.NumberFormat('de-DE', n < 1e6 ? { maximumFractionDigits: 0 } : { notation: 'compact', maximumFractionDigits: 1 }).format(n);
+const zeitText = s => { const m = Math.round(s / 60); return m >= 60 ? `${Math.floor(m / 60)} Std ${m % 60} Min` : m ? `${m} Min` : `${Math.round(s)} s`; };
+const tagText = (t, lang) => new Date(t + 'T12:00').toLocaleDateString('de-DE', lang ? { weekday: 'long', day: 'numeric', month: 'long' } : { day: '2-digit', month: '2-digit' });
+const wert = (t, mass) => mass === 'neu' ? t.gesendet - t.cache : t[mass] || 0;
+const alsWert = (n, mass) => mass === 'sekunden' ? zeitText(n) : mass === 'gespart' ? dollar(n) : kurz(n);
+async function ladeStatistik() {
+  clearTimeout(statUhr);
+  if (offen !== 'statistik' || $('app').hidden) return;
+  if (!document.hidden) try {
+    const { tage: neueTage, preise } = await hole(`/api/statistik?tage=${$('st-tage').value}`); statPreise = preise;
+    if (offen !== 'statistik') return;
+    if (JSON.stringify(neueTage) !== JSON.stringify(statDaten) || !$('st-bild').childElementCount) { statDaten = neueTage; zeigeStatistik(); }
+  } catch (f) { if (f.code === 401) return; melde(f.message); }
+  statUhr = setTimeout(ladeStatistik, 10000);
+}
+function tabelle(koepfe, zeilen) {
+  const t = neu('table'), k = t.createTHead().insertRow(), r = t.createTBody();
+  for (const n of koepfe) { const th = neu('th', '', n); th.scope = 'col'; k.append(th); }
+  for (const z of zeilen) { const tr = r.insertRow(); for (const w of z) tr.append(neu('td', '', w)); tr.firstChild.title = z[0]; }
+  return t;
+}
+function zeigeStatistik() {
+  const mass = $('st-mass').value, tage = statDaten, heute = tage[tage.length - 1].tag;
+  const wahl = tage.find(t => t.tag === statTag) || tage[tage.length - 1], max = Math.max(...tage.map(t => wert(t, mass)));
+  // Runde Achse: 1, 2 oder 5 mal Zehnerpotenz, bei der Modellzeit in Stunden oder Minuten.
+  const einheit = mass !== 'sekunden' ? 1 : max >= 7200 ? 3600 : 60, roh = Math.max(max / einheit, 1) / 4, zehner = 10 ** Math.floor(Math.log10(roh));
+  const schritt = Math.max(1, [1, 2, 5, 10].find(f => f * zehner >= roh) * zehner) * einheit, oben = schritt * Math.ceil(Math.max(max, 1) / schritt);
+  $('st-titel').textContent = `${$('st-mass').selectedOptions[0].text}${['gesendet', 'neu', 'empfangen'].includes(mass) ? ' in Token' : ''} pro Tag, zusammen ${alsWert(tage.reduce((n, t) => n + wert(t, mass), 0), mass)}`;
+  const achse = neu('div', 'd-achse'), feld = neu('div', 'd-feld'), namen = neu('div', tage.length > 7 ? 'd-namen eng' : 'd-namen'), bild = $('st-bild');
+  for (let w = 0; w <= oben + schritt / 2; w += schritt) {
+    const strich = neu('i'), text = neu('span', '', mass === 'gespart' ? `${kurz(w)} $` : einheit === 1 || !w ? kurz(w) : `${w / einheit} ${einheit === 3600 ? 'Std' : 'Min'}`);
+    strich.style.bottom = text.style.bottom = `${w / oben * 100}%`; achse.append(text); feld.append(strich);
+  }
+  const jeder = Math.ceil(tage.length / (bild.clientWidth < 500 ? 5 : 10)), fokus = document.activeElement?.dataset.tag;
+  tage.forEach((t, i) => {
+    const k = neu('button'), balken = neu('b'), n = wert(t, mass);
+    k.type = 'button'; k.dataset.tag = t.tag; k.setAttribute('aria-pressed', String(t === wahl));
+    k.setAttribute('aria-label', `${tagText(t.tag, true)}: ${alsWert(n, mass)}`);
+    balken.style.height = n ? `max(2px, ${n / oben * 100}%)` : '0'; k.append(balken);
+    k.onclick = () => { statTag = t.tag === heute ? '' : t.tag; zeigeStatistik(); };
+    k.onmouseenter = k.onfocus = () => tipp(k, t); k.onmouseleave = k.onblur = () => bild.querySelector('.d-tipp')?.remove();
+    feld.append(k);
+    const name = neu('span', '', (tage.length - 1 - i) % jeder ? '' : tagText(t.tag)); if (t === wahl) name.setAttribute('aria-current', 'date'); namen.append(name);
+  });
+  bild.replaceChildren(achse, feld, namen);
+  achse.style.width = `${Math.max(...[...achse.children].map(e => e.offsetWidth))}px`;
+  if (fokus) feld.querySelector(`[data-tag="${fokus}"]`)?.focus({ preventScroll: true });
+  $('st-tag').textContent = `${wahl.tag === heute ? 'Heute, ' : ''}${tagText(wahl.tag, true)}`;
+  const zahlen = [['Gesendet', kurz(wahl.gesendet), `davon ${kurz(wert(wahl, 'neu'))} neu gelesen`], ['Empfangen', kurz(wahl.empfangen), 'geschrieben, samt Nachdenken'],
+    ['Anfragen', kurz(wahl.anfragen), wahl.laeufe === 1 ? '1 Lauf' : wahl.laeufe ? `${kurz(wahl.laeufe)} Läufe` : ''], ['Modellzeit', zeitText(wahl.sekunden), 'alle Anfragen zusammengezählt']];
+  if (tage.some(t => t.gespart != null)) zahlen.push(['Gespart', dollar(wahl.gespart || 0), 'gegenüber dem Vergleichspreis, ohne Strom']);
+  $('st-preis').hidden = !tage.some(t => t.anfragen); $('st-preis').textContent = Object.keys(statPreise).length ? 'Vergleichspreise ändern' : 'Vergleichspreis eintragen';
+  if (tage.some(t => t.kosten)) zahlen.push(['Kosten', `${wahl.kosten.toFixed(2).replace('.', ',')} $`, 'laut Anbieter']);
+  $('st-zahlen').replaceChildren(...zahlen.map(([name, zahl, dazu]) => { const d = neu('div'), dd = neu('dd', '', zahl); dd.append(neu('small', 'leise', dazu)); d.append(neu('dt', '', name), dd); return d; }));
+  $('st-teile').replaceChildren(...(wahl.anfragen ? [['Projekt', wahl.projekte], ['Modell', wahl.modelle]] : []).map(([name, teil]) => {
+    const d = neu('div', 'breit'); d.append(neu('h3', '', `Nach ${name}`), tabelle([name, 'Gesendet', 'Empfangen', ...(teil.some(p => p.gespart != null) ? ['Gespart'] : [])],
+      teil.map(p => [p.name, kurz(p.gesendet), kurz(p.empfangen), ...(teil.some(q => q.gespart != null) ? [p.gespart == null ? 'kein Preis' : dollar(p.gespart)] : [])]))); return d; }));
+  $('st-tabelle').replaceChildren(tabelle(['Tag', 'Läufe', 'Anfragen', 'Gesendet', 'Neu gelesen', 'Empfangen', 'Modellzeit'],
+    [...tage].reverse().filter(t => t.anfragen).map(t => [tagText(t.tag), kurz(t.laeufe), kurz(t.anfragen), kurz(t.gesendet), kurz(wert(t, 'neu')), kurz(t.empfangen), zeitText(t.sekunden)])));
+}
+function tipp(k, t) {
+  const bild = $('st-bild'), e = neu('div', 'd-tipp'); bild.querySelector('.d-tipp')?.remove();
+  e.append(neu('strong', '', tagText(t.tag, true)));
+  for (const z of t.anfragen ? [`${kurz(t.gesendet)} gesendet`, `${kurz(t.empfangen)} empfangen`, `${kurz(t.anfragen)} Anfragen, ${zeitText(t.sekunden)}`] : ['Keine Anfragen']) e.append(neu('div', '', z));
+  bild.append(e);
+  const mitte = k.getBoundingClientRect().left + k.offsetWidth / 2 - bild.getBoundingClientRect().left;
+  e.style.left = `${Math.max(0, Math.min(mitte - e.offsetWidth / 2, bild.clientWidth - e.offsetWidth))}px`;
+}
+function zeigePreis() {
+  const p = statPreise[$('p-modell').value] || {};
+  for (const k of ['ein', 'aus', 'cache']) $('p-' + k).value = p[k] == null ? '' : String(p[k]).replace('.', ',');
+  $('p-fehler').textContent = '';
+}
+$('st-preis').onclick = () => {
+  const summe = {};
+  for (const t of statDaten) for (const m of t.modelle) summe[m.name] = (summe[m.name] || 0) + m.gesendet;
+  $('p-modell').replaceChildren(...Object.keys(summe).sort((a, b) => summe[b] - summe[a]).map(n => new Option(n, n)));
+  zeigePreis(); $('preis-dialog').showModal();
+};
+$('p-modell').onchange = zeigePreis;
+$('p-zu').onclick = () => $('preis-dialog').close();
+$('preis-form').onsubmit = async e => {
+  e.preventDefault();
+  const zahl = k => { const t = $('p-' + k).value.trim().replace(',', '.'); return t === '' ? null : Number(t); };
+  const daten = { modell: $('p-modell').value, ein: zahl('ein'), aus: zahl('aus'), cache: zahl('cache') };
+  if (Object.values(daten).some(Number.isNaN)) { $('p-fehler').textContent = 'Bitte nur Zahlen eingeben, z.B. 0,29.'; return; }
+  try { await hole('/api/preis', daten); $('preis-dialog').close(); statDaten = []; ladeStatistik(); } catch (f) { $('p-fehler').textContent = f.message; }
+};
+$('zur-statistik').onclick = () => { location.hash = 'statistik'; };
+$('st-zurueck').onclick = () => { location.hash = ''; };
+$('st-tage').onchange = () => { localStorage.setItem('mc-tage', $('st-tage').value); ladeStatistik(); };
+$('st-mass').onchange = zeigeStatistik;
+if (['7', '30', '90'].includes(localStorage.getItem('mc-tage'))) $('st-tage').value = localStorage.getItem('mc-tage');
 
 /* ---------- Reiter ---------- */
 function zeigeReiter(name) {
