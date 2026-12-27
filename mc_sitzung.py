@@ -148,7 +148,7 @@ class Sitzung:
         self._stopp_neu = False
         self._ende = False
         self._bilder = max([int(n[:-4]) for n in os.listdir(os.path.join(self.pfad, "bilder")) if n[:-4].isdigit()], default=0)
-        self._stand = "laeuft"
+        self._stand, self._tut = "laeuft", ""
         self._datei = open(os.open(os.path.join(self.pfad, "verlauf.jsonl"),
                                    os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600), "a", encoding="utf-8")
         schreibe_json(os.path.join(self.pfad, "meta.json"), {
@@ -288,8 +288,15 @@ class Sitzung:
             return
         self.ereignis("bild", name=name, titel=titel)
 
+    def tut(self, was):
+        """Womit der Lauf gerade beschaeftigt ist: denkt (noch keine Antwort da) |
+        text (sichtbare Antwort) | schreibt (Tool-Aufruf) | arbeitet (fuehrt aus)."""
+        if self._stand == "laeuft" and was != self._tut and not self._ende:
+            self._leeren()
+            self._setze("laeuft", tut=was)
+
     def _setze(self, stand, **felder):
-        self._stand = stand
+        self._stand, self._tut = stand, felder.get("tut", "")
         try:
             schreibe_json(os.path.join(self.pfad, "stand.json"), {"stand": stand, "zeit": time.time(), **felder})
         except OSError:

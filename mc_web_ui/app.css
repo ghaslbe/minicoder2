@@ -141,7 +141,16 @@ svg { width: 22px; height: 22px; fill: none; stroke: currentColor; stroke-width:
 .bilder .bild { margin: 0; }
 .d-plus { color: var(--success); } .d-minus { color: var(--danger); } .d-kopf { margin-top: 20px; font-weight: 650; }
 .nach-unten { position: absolute; left: 50%; bottom: 96px; transform: translateX(-50%); box-shadow: var(--shadow); }
+.tut:not([hidden]) + .nach-unten { bottom: 116px; }
 
+/* Behaelt ihre Hoehe, solange der Lauf arbeitet: sonst huepft der Verlauf bei jedem Schritt. */
+.tut { flex: none; display: flex; align-items: center; gap: 8px; height: 36px; padding: 0 24px; font-size: 14px; color: var(--muted); }
+.tut.still-da > * { visibility: hidden; }
+#tut-zeit { font-variant-numeric: tabular-nums; }
+.punkte { display: flex; gap: 4px; }
+.punkte i { width: 6px; height: 6px; border-radius: 50%; background: var(--accent); animation: puls 1.2s ease-in-out infinite; }
+.punkte i:nth-child(2) { animation-delay: .2s; } .punkte i:nth-child(3) { animation-delay: .4s; }
+@keyframes puls { 0%, 70%, 100% { opacity: .25; } 35% { opacity: 1; } }
 .frage { padding: 12px 24px; background: var(--warn-soft); border-top: 1px solid var(--border); }
 .frage p { max-height: 30dvh; overflow-y: auto; font-weight: 600; white-space: pre-wrap; overflow-wrap: anywhere; }
 .frage .leise { margin-top: 8px; font-weight: 400; }
@@ -207,7 +216,7 @@ summary { min-height: 32px; font-weight: 600; font-size: 14px; cursor: pointer; 
   .app.offen .leiste { display: none; }
   .app.offen .blatt { display: block; }
   .nur-schmal { display: grid; place-items: center; width: 40px; padding: 0; margin-left: -8px; }
-  .kopf, .app-leiste, .reiter, .rolle, .frage, .eingabe, .lauf > .anhaenge { padding-left: 16px; padding-right: 16px; }
+  .kopf, .app-leiste, .reiter, .rolle, .tut, .frage, .eingabe, .lauf > .anhaenge { padding-left: 16px; padding-right: 16px; }
   .kopf-knoepfe button, .kopf-knoepfe .knopf { padding: 0 12px; }
   .kopf { flex-wrap: wrap; }
   #belegt-dialog .dialog-knoepfe { flex-direction: column-reverse; }
@@ -224,4 +233,4 @@ summary { min-height: 32px; font-weight: 600; font-size: 14px; cursor: pointer; 
   .app-knoepfe > * { flex: 1; min-height: 44px; padding: 0 8px; }
   .frage-knoepfe button { flex: 1; min-height: 48px; }
 }
-@media (prefers-reduced-motion: reduce) { * { transition: none !important; } }
+@media (prefers-reduced-motion: reduce) { * { transition: none !important; animation: none !important; } }

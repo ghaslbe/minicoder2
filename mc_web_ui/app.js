@@ -1,6 +1,7 @@
 'use strict';
 const $ = id => document.getElementById(id);
 const MAX_ZEILEN = 4000;
+let versatz = 0;            // so weit geht die Uhr dieses Geraets vor
 let sitzungen = [], offen = '', lauf = null, abbruch = null, rest = '', letzteFrage = '', antwortet = '', listenUhr = 0;
 
 async function hole(weg, daten, signal) {
@@ -11,6 +12,7 @@ async function hole(weg, daten, signal) {
     if (e.name === 'AbortError') throw e;
     throw new Error('Keine Verbindung zum Rechner.');
   }
+  const uhr = Date.parse(r.headers.get('Date')); if (uhr) versatz = Date.now() - uhr;
   const antwort = await r.json().catch(() => ({}));
   if (r.status === 401 && weg !== '/api/anmelden') zeigeAnmeldung();
   if (!r.ok) { const f = new Error(antwort.fehler || 'Das hat nicht geklappt.'); f.code = r.status; f.daten = antwort; throw f; }
@@ -139,6 +141,7 @@ function blase(text, wer, ich) { const b = neu('div', `blase${ich ? ' ich' : ''}
 function fuegeEreignisse(liste) {
   const v = $('verlauf'), unten = amEnde(), stueck = document.createDocumentFragment();
   for (const e of liste) {
+    if (e.zeit) letzteAusgabe = e.zeit;
     if (e.art === 'text') { fuegeText(e.text, stueck, e.zeit); continue; }
     if (rest) { fuegeText('\n', stueck); }
     if (e.art === 'auftrag') stueck.append(blase(e.text, 'Auftrag', true));
@@ -179,8 +182,24 @@ function zeigeStand() {
   }
   $('text').placeholder = !s.lebt ? 'Hier weitermachen: nächster Auftrag' : !frage ? 'Zusatz zum laufenden Auftrag' : frage.typ === 'auftrag' ? 'Nächster Auftrag'
     : frage.typ === 'frage' ? 'Deine Antwort' : 'Lieber anders: …';
+  zeigeTut();
   if (unten) $('verlauf').scrollTop = $('verlauf').scrollHeight;   // die Frage nimmt dem Verlauf Platz weg
 }
+/* Was gerade passiert, solange nichts Neues im Verlauf erscheint. */
+let letzteAusgabe = 0;
+function zeigeTut() {
+  const st = lauf && lauf.stand, an = !!st && lauf.id === offen && lauf.lebt && st.stand === 'laeuft' && lauf.art !== 'app';
+  $('tut').hidden = !an;
+  if (!an) return;
+  const jetzt = (Date.now() - versatz) / 1000, stumm = jetzt - Math.max(letzteAusgabe, st.zeit || 0) > 1.5;
+  // Laeufe mit aelterem mc.py melden nicht, was sie tun.
+  const text = { denkt: 'Modell denkt nach', schreibt: 'Modell schreibt den nächsten Schritt', text: '', arbeitet: stumm ? 'mc führt den Schritt aus' : '' }[st.tut] ?? (stumm ? 'mc arbeitet' : '');
+  const sek = Math.max(0, Math.floor(jetzt - (st.tut ? st.zeit : Math.max(letzteAusgabe, st.zeit || 0))));
+  $('tut').classList.toggle('still-da', !text);
+  if ($('tut-text').textContent !== text) $('tut-text').textContent = text;
+  $('tut-zeit').textContent = sek < 60 ? `${sek} s` : `${Math.floor(sek / 60)}:${String(sek % 60).padStart(2, '0')} min`;
+}
+setInterval(() => { if (!document.hidden && !$('lauf').hidden) zeigeTut(); }, 500);
 let appSicht = '', appBild = '', appZeit = 0, appEndet = '';
 const appRuht = () => !lauf.lebt || (lauf.stand.stand === 'wartet' && lauf.stand.typ === 'auftrag');
 async function ladeApp() {
@@ -227,7 +246,7 @@ async function folge(id, ab) {
   if (abbruch) abbruch.abort();
   const meiner = abbruch = new AbortController();
   let marke = '';
-  rest = ''; letzteFrage = ''; $('verlauf').replaceChildren(); $('bilder').replaceChildren(neu('p', 'info', 'Noch keine Bildschirmfotos in diesem Lauf.'));
+  rest = ''; letzteFrage = ''; letzteAusgabe = 0; $('tut').hidden = true; $('verlauf').replaceChildren(); $('bilder').replaceChildren(neu('p', 'info', 'Noch keine Bildschirmfotos in diesem Lauf.'));
   while (!meiner.signal.aborted) {
     try {
       const d = await hole(`/api/s/${id}/verlauf?ab=${ab}&stand=${encodeURIComponent(marke)}`, undefined, meiner.signal);

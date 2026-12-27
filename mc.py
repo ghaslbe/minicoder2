@@ -1029,6 +1029,8 @@ def _chat_once(messages, model, tools=None):
     diagnostic_status = "aborted"
     spin = Spinner("Warte auf erste Daten (Queue/Prompt unbekannt)")
     spin.__enter__()  # Warte-Spinner bis zum ersten Token
+    if SITZUNG:
+        SITZUNG.tut("denkt")          # dasselbe fuer die Oberflaeche
     try:
         log(f"verbinde mit {url} …")
         with build_opener().open(req, timeout=300) as resp:
@@ -1099,6 +1101,8 @@ def _chat_once(messages, model, tools=None):
                                     slot[key] = value
                         if calls and spin.active:
                             spin.label = "Modell erstellt Tool-Aufruf"
+                        if calls and SITZUNG:
+                            SITZUNG.tut("schreibt")
                         if sum(len(c["function"]["arguments"]) for c in calls.values()) > _max_tool_chars():
                             diagnostic_status = "tool_reply_too_large"
                             raise ToolReplyTooLarge()
@@ -1122,6 +1126,8 @@ def _chat_once(messages, model, tools=None):
                             spin.__exit__()  # Spinner weg, sobald die Antwort beginnt
                             log("Antwort beginnt …")
                             first = False
+                        if SITZUNG and not calls:
+                            SITZUNG.tut("text")
                         parts.append(token)
                         sys.stdout.write(f"{C.DIM}{token}{C.RESET}")
                         sys.stdout.flush()
@@ -1231,6 +1237,8 @@ def _chat_once(messages, model, tools=None):
         raise NetRetryError(net_error(getattr(e, "reason", e)))
     finally:
         spin.__exit__()  # Spinner-Thread immer beenden (auch bei Fehler)
+        if SITZUNG:
+            SITZUNG.tut("arbeitet")
         diagnosis.finish(usage, diagnostic_status)
     if tools is not None:
         if reasoning_details:

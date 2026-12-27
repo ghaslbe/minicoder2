@@ -54,6 +54,36 @@ def test_sitzung_schreibt_mit_und_erkennt_das_ende(heim):
     assert not mc_sitzung.lebt(s.pfad) and stand(s)["stand"] == "fertig"
 
 
+def test_stand_sagt_ob_das_modell_denkt_schreibt_oder_mc_arbeitet(heim, monkeypatch):
+    import mc
+    s = mc_sitzung.Sitzung(str(heim), "m", True)
+    gesehen = []
+
+    class Antwort:
+        status = 200
+        __enter__ = lambda self: self
+        __exit__ = lambda self, *a: False
+
+        def __iter__(self):
+            for delta in ({"reasoning_content": "hm"}, {"content": "Ich lese."}, {"content": " Gleich."},
+                          {"tool_calls": [{"index": 0, "id": "a", "function": {"name": "run", "arguments": "{}"}}]}):
+                gesehen.append(stand(s).get("tut"))
+                yield b"data: " + json.dumps({"choices": [{"delta": delta}]}).encode()
+            gesehen.append(stand(s).get("tut"))
+            yield b"data: [DONE]"
+
+    monkeypatch.setattr(mc, "SITZUNG", s)
+    monkeypatch.setattr(mc, "build_opener", lambda: type("O", (), {"open": lambda self, req, timeout=0: Antwort()})())
+    try:
+        mc._chat_once([{"role": "user", "content": "hi"}], "m", tools=[])
+        assert gesehen == ["denkt", "denkt", "text", "text", "schreibt"]
+        assert stand(s)["tut"] == "arbeitet" and stand(s)["stand"] == "laeuft"
+    finally:
+        s.ende(ok=True)
+    s.tut("denkt")                       # nach dem Ende aendert sich nichts mehr
+    assert stand(s)["stand"] == "fertig"
+
+
 def test_antwort_nur_auf_die_offene_frage(heim):
     s = mc_sitzung.Sitzung("/p", "m", False, fern=mc_sitzung.neue_id())
     mc_sitzung.sende(s.pfad, "antwort", "ja", "alte-frage")      # vor der Frage: zaehlt nicht
