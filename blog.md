@@ -8266,9 +8266,9 @@ offen.
 Muse Glimmer baut die Personen-App ueber `po.py` und `mc.py` weiter aus: 41
 knappe Wuensche nacheinander, jeder mit eigenem Lauf, danach eine unabhaengige
 Pruefung (API, Bestandsdaten, alle Seiten im Browser, eigene Tests der App). Am
-Code der App hilft niemand mit. Die Kette laeuft noch; die ersten vier Wuensche
-(Tests, Firmen, Detailseite, Schlagworte) waren ohne Nachbessern gruen. Ihre
-Protokolle zeigten aber Fehler im Werkzeug, die jedes Modell treffen:
+Code der App hilft niemand mit. Die ersten vier Wuensche (Tests, Firmen,
+Detailseite, Schlagworte) waren ohne Nachbessern gruen (Ergebnis der ganzen Kette
+weiter unten). Ihre Protokolle zeigten aber Fehler im Werkzeug, die jedes Modell treffen:
 
 - **Buendeln wurde bestraft.** Jede Aktion zaehlte als Schritt, auch mehrere aus
   einer Antwort. Real beobachtet: 53 Antworten verbrauchten 83 Schritte, der Lauf
@@ -8319,8 +8319,10 @@ Grenze blieb das Tempo gleich (130 statt 131 Tok/s im Median, 97,5 statt 97,7 %
 aus dem Zwischenspeicher). Der zweite Bau dauerte 473 statt 343 s, schrieb aber
 auch 78.000 statt 47.000 Token.
 
-Nicht belegt: je ein Lauf, der zweite direkt nach dem Neustart, und die 48 GB
-wurden nie erreicht. Was an der Grenze passiert, zeigt diese Messung nicht.
+Je ein Lauf, der zweite direkt nach dem Neustart. Spaeter war die Grenze fast
+ausgeschoepft (47,2 GB): Ueber fuenf Stunden und 1.743 Anfragen der Kette blieb es bei
+158 Tok/s im Median, 98,1 % kamen aus dem Zwischenspeicher. Ein einziges Mal
+meldete Splash eine wartende Anfrage.
 
 ### Nachtrag: was seit der langen Kette dazukam
 
@@ -8343,16 +8345,65 @@ wurden nie erreicht. Was an der Grenze passiert, zeigt diese Messung nicht.
 - **Ein Auftrag pro Ordner:** Zwei gleichzeitige Laeufe im selben Ordner haetten
   sich ueberschrieben. Die Oberflaeche reiht den zweiten jetzt ein oder schickt ihn
   als Zusatz an den laufenden.
+- **App-Leiste:** Die Oberflaeche zeigt, ob die gebaute App laeuft, antwortet oder
+  abgestuerzt ist, und beendet sie per Knopf.
+- **Tagesstatistik:** Token, Anfragen, Modellzeit und was der eigene Rechner
+  gegenueber einem Anbieterpreis spart, einmal mit und einmal ohne dessen
+  Cache-Rabatt. Der Unterschied ist gross, weil 98 % der Eingabe Wiederholung sind.
+- **Branch `mc3`:** `vibelove` und andere Altlasten sind raus, das Repo schrumpfte
+  von 162 auf 47 Dateien.
 
-Stand der Kette am 27.12.2026: 36 von 41 Wuenschen sind gebaut und bestehen die
-Standardpruefung, ohne Hilfe am Code der App. Fehlerfrei ist sie damit nicht. Bei
-genauerem Nachrechnen fielen Dinge auf, die kein Test sah: Eine Formel wie
-`9^9^9^9` blockiert das Speichern aller Personen, die Zeitreise zeigt das heutige statt des
-damaligen Alters, und Ablaeufe mit Ereignis-Ausloeser starten nie. Letzteres lag
-nicht am Modell: Ein Fehler in `po.py` hatte den Planschritt verloren. Die
-Befunde bekommt Muse am Ende als Beschreibung, nicht als Loesung.
+Tests: 389 -> 483 gruen, nach dem Aufraeumen in `mc3` 422.
 
-Tests: 389 -> 480 gruen.
+### Nachtrag: das Ergebnis der langen Kette
+
+Alle 41 Wuensche sind gebaut, dazu kamen drei Runden, in denen Muse gefundene
+Fehler selbst behob. Am Code der App half niemand mit; Muse bekam nur
+Beschreibungen wie von einem Benutzer.
+
+| | |
+|---|---:|
+| Laeufe | 44 |
+| reine Laufzeit | 15,1 Stunden |
+| Schritte | 7.253 |
+| Token, fast alles wiederholte Eingabe | 461 Mio. |
+| Code der App ohne Tests | rund 51.600 Zeilen |
+| eigene Tests der App | 1.455 |
+| nicht geschaffte Wuensche | 0 |
+
+"Geschafft" heisst hier: Die Standardpruefung war gruen. Die eigentliche Lehre
+steckt in dem, was sie nicht sah. Jede Pruefstufe fand Fehler, die alle davor
+durchgelassen hatten:
+
+1. **Eigene Tests und Standardpruefung:** 38 von 41 Wuenschen gingen ohne
+   Nachbessern durch, zwei brauchten eine Runde, einer lief ins Schrittlimit und
+   wurde fortgesetzt.
+2. **Unabhaengige Abnahme**, ab Wunsch 34: Bei sechs von acht Wuenschen fand sie
+   Fehler, die Muse danach behob. Nur Diagramme und Jahreskalender waren sofort
+   sauber.
+3. **Nachrechnen mit vorher festgelegtem Ergebnis:** Serientermine, Prognose, Pivot
+   und Offline-Konflikte stimmten. Formeln und Ablaeufe nicht: `9^9^9^9` blockierte
+   das Speichern aller Personen, Ablaeufe starteten nie (Letzteres wegen eines
+   Fehlers in `po.py`, der einen Planschritt verlor).
+4. **Hinsehen:** In den eigenen Diagrammen waren 41, 40 und 39 gleich hoch, weil die
+   groessten Balken oben abgeschnitten wurden. Die Daten stimmten, ueber 1.400 Tests
+   waren gruen, und die Abnahme hatte ausgerechnet diesen Wunsch ohne Befund
+   durchgewinkt.
+
+Alle 19 Punkte aus den drei Fehlerrunden sind behoben und einzeln nachgeprueft. Bei
+den Balken meldete die erste Abnahme mit Pixelzahlen, dass die Reparatur noch nicht
+stimmte; danach passte es. Wer weiss, worauf er achten soll, findet es also auch.
+
+Beim Tempo mit 50.000 Personen mass Muse die Namenssuche mit 62 s vorher und 0,6 s
+nachher. Meine eigene Messung ergab 24,5 und 0,46 s. Die alte Fassung lief dabei
+schon auf der umgestellten Datenbank, die Zahlen sind also nicht direkt
+vergleichbar.
+
+Bekannte Reste: Automationen laufen nur bei geoeffnetem Browser, Sicherungen aus
+aelteren Versionen lassen sich laut Notizen der App nicht einspielen, `-2^2` ergibt
+-4 statt 4 wie in Excel, und bei Riesenzahlen laeuft die Summenvorschau im Angebot
+ueber den Rand. Nicht belegt: Die Wuensche 1 bis 25 und 28 habe ich nur mit der
+Standardpruefung geprueft, nicht einzeln nachgerechnet.
 
 ### Was offen bleibt
 

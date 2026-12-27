@@ -158,9 +158,12 @@ und Flask-Highscores baute (Mac mit M5 Max, 128 GB, Splash 1.9.2 mit
   Zwischenspeicher kamen 97,5 statt 97,7 % der Eingabe. Der zweite Bau dauerte
   länger (473 statt 343 s), das Modell schrieb dabei aber auch 78.000 statt
   47.000 Token.
-- **Einschränkung:** je ein Lauf, der zweite direkt nach dem Neustart. Die 48 GB
-  wurden nicht ausgeschöpft; wie es sich an der Grenze verhält, ist nicht
-  gemessen.
+- **Auch an der Grenze:** Später waren die 48 GB fast ausgeschöpft (47,2 GB). Über
+  fünf Stunden und 1.743 Anfragen blieb es bei 158 Tok/s im Median, 98,1 % der
+  Eingabe kamen aus dem Zwischenspeicher. Einmal meldete Splash eine wartende
+  Anfrage.
+- **Einschränkung:** In der Tabelle steht je ein Lauf, der zweite direkt nach dem
+  Neustart.
 
 ```bash
 splash serve --model <modell> --max-memory 48G --port 8001
