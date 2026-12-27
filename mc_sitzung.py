@@ -5,7 +5,8 @@ eigenen Benutzer lesbar):
 
   meta.json        Projekt, Modell, Startzeit
   lebt             gesperrt, solange der Lauf lebt (sicherer als eine PID)
-  stand.json       laeuft | wartet | pause | fertig | gestoppt, dazu die offene Frage
+  belegt.json      da, solange an einem Auftrag gearbeitet oder darauf gewartet wird
+  stand.json       laeuft | wartet | ansteht | pause | fertig | gestoppt, dazu die offene Frage
   verlauf.jsonl    alles, was im Terminal steht, dazu Fragen, Antworten, Bilder
   eingang/*.json   Nachrichten an den Lauf (Hinweis, Antwort, Pause, Stopp)
   bilder/*.png     Bildschirmfotos aus browser_check
@@ -76,6 +77,34 @@ def lebt(pfad):
         return False
 
 
+def ueberlappt(a, b):
+    """Derselbe Ordner, oder einer liegt im anderen."""
+    a, b = os.path.realpath(a or "/"), os.path.realpath(b or "/")
+    return a == b or a.startswith(b.rstrip("/") + os.sep) or b.startswith(a.rstrip("/") + os.sep)
+
+
+def _alle_ids():
+    try:
+        return [n for n in os.listdir(ordner()) if ID_MUSTER.match(n)]
+    except OSError:
+        return []
+
+
+def belegung(projekt, ohne=""):
+    """Laufende Auftraege in diesem Projektordner: erst die arbeitenden, dann
+    die wartenden in ihrer Reihenfolge. Offene Sitzungen ohne Auftrag zaehlen nicht."""
+    gefunden = []
+    for name in _alle_ids():
+        pfad = os.path.join(ordner(), name)
+        b = lies_json(os.path.join(pfad, "belegt.json")) if name != ohne else None
+        if not b:
+            continue
+        meta = lies_json(os.path.join(pfad, "meta.json"))
+        if ueberlappt(meta.get("projekt"), projekt) and lebt(pfad):
+            gefunden.append({"id": name, "titel": meta.get("titel") or "", "art": b.get("art"), "seit": b.get("seit") or 0})
+    return sorted(gefunden, key=lambda b: (b["art"] != "arbeitet", b["seit"], b["id"]))
+
+
 def sende(pfad, art, text="", frage=""):
     """Legt eine Nachricht in den Eingang eines Laufs."""
     name = f"{time.time_ns()}-{secrets.token_hex(3)}.json"
@@ -93,6 +122,8 @@ class Sitzung:
         self.id = fern if ID_MUSTER.match(fern) else neue_id()
         self.pfad = os.path.join(ordner(), self.id)
         self.weiter = weiter
+        self.projekt = projekt
+        self._belegt, self._frei_seit = False, 0
         alt = {}
         if weiter:
             self._sperre = self._uebernimm()
@@ -123,6 +154,7 @@ class Sitzung:
         schreibe_json(os.path.join(self.pfad, "meta.json"), {
             **alt, **({"fortgesetzt": time.time()} if weiter else {"start": time.time()}), "id": self.id, "projekt": projekt, "modell": modell, "auto": bool(auto),
             "fern": fern, "pid": os.getpid(),
+            **({"titel": " ".join(auftrag.split())[:200]} if auftrag.strip() and not alt.get("titel") else {}),
             **({"art": "app", "titel": "App: " + os.path.basename(projekt)} if app else {})})
         if weiter:
             self.ereignis("info", text="Fortgesetzt am " + time.strftime("%d.%m.%Y um %H:%M"))
@@ -151,9 +183,60 @@ class Sitzung:
                     sperre.close()
                     raise
                 time.sleep(0.05)
+        if os.path.exists(os.path.join(self.pfad, "belegt.json")):
+            os.unlink(os.path.join(self.pfad, "belegt.json"))        # Rest eines Absturzes
         for name in os.listdir(os.path.join(self.pfad, "eingang")):
             os.unlink(os.path.join(self.pfad, "eingang", name))      # z.B. ein alter Stopp
         return sperre
+
+    # ---- Immer nur ein Auftrag je Projektordner ----
+    def nimm_ordner(self, warten):
+        """Belegt den Projektordner fuer einen Auftrag. Arbeitet dort schon ein
+        anderer Lauf: mit warten=True hinten anstellen, sonst trotzdem belegen.
+        Liefert (die anderen Auftraege beim Aufruf, ob seit dem letzten eigenen
+        Auftrag ein anderer Lauf hier gearbeitet hat)."""
+        if self._belegt:
+            return [], False
+        ort, seit, zuerst, hinter = os.path.join(self.pfad, "belegt.json"), time.time(), None, None
+        try:
+            while True:
+                with open(os.path.join(ordner(), ".ordnerwahl"), "a") as wahl:
+                    fcntl.flock(wahl, fcntl.LOCK_EX)
+                    andere = belegung(self.projekt, self.id)
+                    zuerst = andere if zuerst is None else zuerst
+                    vor = [a for a in andere if a["art"] == "arbeitet" or (a["seit"], a["id"]) < (seit, self.id)]
+                    if not vor or not warten:
+                        schreibe_json(ort, {"art": "arbeitet", "seit": seit})
+                        break
+                    if hinter is None:
+                        schreibe_json(ort, {"art": "ansteht", "seit": seit})
+                if vor[0]["id"] != hinter:
+                    if hinter is None:
+                        self.ereignis("info", text=f"Wartet auf den laufenden Auftrag in diesem Ordner: {vor[0]['titel'] or vor[0]['id']}")
+                    hinter = vor[0]["id"]
+                    self._setze("ansteht", hinter=vor[0]["titel"])
+                time.sleep(0.5)
+        except BaseException:
+            self.gib_ordner_frei()
+            raise
+        self._belegt = True
+        if hinter:
+            self.ereignis("info", text="Jetzt an der Reihe")
+            self._setze("laeuft")
+        return zuerst, bool(hinter) or self._fremde_arbeit()
+
+    def _fremde_arbeit(self):
+        if not self._frei_seit:
+            return False
+        return any(n != self.id and (lies_json(os.path.join(ordner(), n, "stand.json")).get("zeit") or 0) > self._frei_seit
+                   and ueberlappt(lies_json(os.path.join(ordner(), n, "meta.json")).get("projekt"), self.projekt) for n in _alle_ids())
+
+    def gib_ordner_frei(self):
+        self._belegt, self._frei_seit = False, time.time()
+        try:
+            os.unlink(os.path.join(self.pfad, "belegt.json"))
+        except OSError:
+            pass
 
     # ---- Gespraech, zum spaeteren Weitermachen ----
     def sichere(self, nachrichten):
@@ -364,6 +447,7 @@ class Sitzung:
             return
         self._ende = True
         self._leeren()
+        self.gib_ordner_frei()
         self._setze("gestoppt" if self._stopp else "fertig", ok=ok)
         try:
             self._sperre.close()

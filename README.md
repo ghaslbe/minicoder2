@@ -1610,6 +1610,10 @@ stellen. Unter macOS verhindert die Projektgrenze, dass Kommandos des Modells
 sich selbst etwas freigeben; ohne diese Durchsetzung (`sandbox-exec`) ist das
 nicht garantiert.
 
+**Mehrere Aufträge:** In verschiedenen Ordnern laufen sie nebeneinander. Im selben
+Ordner arbeitet immer nur einer; für einen zweiten bietet die Oberfläche an, ihn
+als Zusatz zu schicken oder danach zu starten. `mc.py` im Terminal warnt nur.
+
 **Später weitermachen:** Öffne eine beendete Sitzung und schreib den nächsten
 Auftrag. Das Modell kennt das bisherige Gespräch, auch nach einem Neustart des
 Rechners. Das geht für Projekte in den freigegebenen Ordnern. **Löschen**

@@ -721,7 +721,7 @@ class Anfrage(http.server.BaseHTTPRequestHandler):
         if m.group(2) == "app":
             return self._app_starten(pfad)
         if m.group(2) == "weiter":
-            return self._weiter(pfad, str(daten.get("text") or "").strip())
+            return self._weiter(pfad, str(daten.get("text") or "").strip(), bool(daten.get("danach")))
         if m.group(2) == "loeschen":
             with self.server.start_schloss:
                 try:
@@ -736,8 +736,20 @@ class Anfrage(http.server.BaseHTTPRequestHandler):
             return self._fehler(400, "Unbekannte Nachricht.")
         if not mc_sitzung.lebt(pfad):
             return self._fehler(409, "Dieser Lauf ist schon zu Ende.")
+        if art in ("hinweis", "antwort") and not daten.get("danach") and not os.path.exists(os.path.join(pfad, "belegt.json")):
+            # Ein neuer Auftrag an eine offene Sitzung: im Ordner darf kein anderer arbeiten.
+            meta = mc_sitzung.lies_json(os.path.join(pfad, "meta.json"))
+            if meta.get("art") != "app" and self._belegt(meta.get("projekt"), ohne=m.group(1)):
+                return
         mc_sitzung.sende(pfad, art, text, str(daten.get("frage") or ""))
         self._json({"ok": True})
+
+    def _belegt(self, projekt, ohne="", **mehr):
+        """Antwortet mit dem Auftrag, der in diesem Ordner schon arbeitet. False, wenn er frei ist."""
+        andere = mc_sitzung.belegung(projekt, ohne)
+        if andere:
+            self._json({"fehler": "In diesem Ordner arbeitet schon ein Auftrag.", "laeuft": andere[0], **mehr}, 409)
+        return bool(andere)
 
     def _hochladen(self, frage):
         """Eine Datei als roher Anfrageinhalt, fuer einen Ordner oder eine Sitzung."""
@@ -786,11 +798,13 @@ class Anfrage(http.server.BaseHTTPRequestHandler):
                 ort = projekte.neu(ort, str(daten["neu"]))
             if not projekte.startbar(ort):
                 return self._fehler(400, "Bitte einen Ordner auswaehlen oder einen neuen Unterordner angeben.")
+            if not daten.get("danach") and self._belegt(projekte.pfad(ort), ort=ort):
+                return
             self._json({"id": starte_lauf(projekte.pfad(ort), auftrag, bool(daten.get("auto")))})
         except (ValueError, OSError) as e:
             self._fehler(400, str(e))
 
-    def _weiter(self, pfad, auftrag):
+    def _weiter(self, pfad, auftrag, danach=False):
         if not auftrag or len(auftrag) > MAX_AUFTRAG or "\0" in auftrag:
             return self._fehler(400, "Bitte einen Auftrag eingeben.")
         with self.server.start_schloss:
@@ -798,6 +812,8 @@ class Anfrage(http.server.BaseHTTPRequestHandler):
             ort = self._fortsetzbar(pfad, b) if b else ""
             if not ort:
                 return self._fehler(409, "Diese Sitzung laesst sich nicht fortsetzen.")
+            if not danach and self._belegt(ort):
+                return
             try:
                 self._json({"id": starte_lauf(ort, auftrag, bool(b["auto"]), weiter=b["id"])})
             except (ValueError, OSError) as e:

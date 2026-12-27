@@ -87,6 +87,20 @@ def _eingabe(prompt, art, text="", frist=0, wahl=()):
     return input(prompt)
 
 
+def _ordner_nehmen():
+    """Ein Projektordner, ein Auftrag. Aus der Oberflaeche gestartete Laeufe
+    stellen sich an; im Terminal bleibt es bei einer Warnung, denn dort koennte
+    ein Lauf den anderen gestartet haben, und beide warteten ewig.
+    Liefert True, wenn inzwischen ein anderer Lauf hier gearbeitet hat."""
+    if not SITZUNG:
+        return False
+    andere, fremd = SITZUNG.nimm_ordner(warten=SITZUNG.fern)
+    if andere and not SITZUNG.fern:
+        print(f"{C.YELLOW}⚠ In diesem Ordner arbeitet schon mc: {andere[0]['titel'] or andere[0]['id']}. Zwei Auftraege "
+              f"gleichzeitig ueberschreiben sich leicht gegenseitig.{C.RESET}")
+    return fremd
+
+
 def _load_config():
     """Laedt eine optionale Konfig-Datei: ~/.mc.json (oder MC_CONFIG=<pfad>).
     Fuer Menschen gedacht, die das Tool taeglich benutzen: statt vor jedem
@@ -7917,6 +7931,15 @@ def main():
     if cwd_warnung:
         print(f"{C.RED}{cwd_warnung}{C.RESET}")
 
+    # Vor Git-Pruefung und Projektueberblick: beide sollen den Stand NACH dem
+    # Auftrag sehen, auf den dieser hier vielleicht warten muss.
+    if args.task or (SITZUNG and SITZUNG.hat_hinweise()):
+        try:
+            _ordner_nehmen()
+        except KeyboardInterrupt:
+            print(f"\n{C.YELLOW}⚠ Abgebrochen, bevor der Auftrag an der Reihe war.{C.RESET}")
+            raise SystemExit(1)
+
     # Git-Sicherung: unabhaengig von --yes pruefen (frueher nur interaktiv, damit
     # war bei --yes-Laeufen JEDE Git-Absicherung aus — genau die Laeufe, die sie
     # am noetigsten haben). Nur moeglich, wenn git installiert + sauberer Baum.
@@ -8099,6 +8122,8 @@ def main():
             # wenn der Nutzer die fertige App in der Oberflaeche startet.
             kill_bg_procs()
             BG_PROCS.clear()
+        if SITZUNG and not SITZUNG.hat_hinweise():
+            SITZUNG.gib_ordner_frei()
         try:
             print()
             user = _eingabe(rl_prompt(f"{C.GREEN}{C.BOLD}du [{MODE}]> {C.RESET}"), "auftrag",
@@ -8235,13 +8260,22 @@ def main():
                           f"ueberschritten){C.RESET}")
                     messages.pop()
             continue
+        try:
+            fremdes = ""
+            if _ordner_nehmen():
+                GIT_ROLLBACK = git_usable()[0]
+                fremdes = ("\n\n[HINWEIS VOM TOOL] Seit deinem letzten Auftrag hat ein anderer Lauf in diesem Projekt "
+                         "gearbeitet. Lies Dateien neu, bevor du sie aenderst.")
+        except KeyboardInterrupt:
+            print(f"\n{C.YELLOW}⚠ Abgebrochen, bevor der Auftrag an der Reihe war.{C.RESET}")
+            continue
         globals()["CURRENT_TASK"] = user
         EXPECTED_FILES[:] = expected_files_from_task(user)
         hints = task_hints(user)
         if hints:
             info("Ist-Zustand erkannt (bestehendes Projekt/Dateien) — Hinweise "
                  "an die Aufgabe angehaengt.")
-        zusatz = terse_task_hint(user) + qa_task_hint(user)
+        zusatz = terse_task_hint(user) + qa_task_hint(user) + fremdes
         if "kept brief" in zusatz:
             info("Knappheits-Stupser angehaengt (kurzer Auftrag, Bestand vorhanden).")
         if "a QUESTION" in zusatz:

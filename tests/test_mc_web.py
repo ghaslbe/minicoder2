@@ -580,3 +580,77 @@ def test_symbol_auch_vor_der_anmeldung(web):
     for weg, art, anfang in (("/icon.svg", "image/svg+xml", b"<svg"), ("/icon.png", "image/png", b"\x89PNG"), ("/favicon.ico", "image/png", b"\x89PNG")):
         code, inhalt, r = web(weg)
         assert code == 200 and inhalt.startswith(anfang) and r.getheader("Content-Type").startswith(art)
+
+
+# ------------------------------ Ein Auftrag je Ordner ------------------------------
+
+def test_auftraege_im_selben_ordner_nacheinander(heim):
+    ids = [f"2026010{i}-000000-aaaaaa" for i in range(1, 6)]
+    a, b, c = (mc_sitzung.Sitzung(p, "m", True, fern=i, auftrag="Auftrag " + i[7]) for p, i in zip(("/p", "/p", "/p/unter"), ids))
+    anders, offen = mc_sitzung.Sitzung("/p2", "m", True, fern=ids[3]), mc_sitzung.Sitzung("/p", "m", True, fern=ids[4])
+    assert a.nimm_ordner(True) == ([], False) and anders.nimm_ordner(True) == ([], False)
+    folge = []
+    def nimm(s, name):
+        s.nimm_ordner(True)
+        folge.append(name)
+    f1 = threading.Thread(target=nimm, args=(b, "b"))
+    f1.start()
+    warte(lambda: stand(b).get("stand") == "ansteht")
+    assert stand(b)["hinter"] == "Auftrag 1"
+    f2 = threading.Thread(target=nimm, args=(c, "c"))
+    f2.start()
+    warte(lambda: stand(c).get("stand") == "ansteht")
+    assert [x["id"] for x in mc_sitzung.belegung("/p")] == [a.id, b.id, c.id], "erst wer arbeitet, dann die Schlange"
+    assert not folge
+    a.gib_ordner_frei()
+    f1.join(5)
+    time.sleep(0.8)
+    assert folge == ["b"]
+    b.ende()                    # auch ein beendeter Lauf gibt den Ordner frei
+    f2.join(5)
+    assert folge == ["b", "c"] and stand(c)["stand"] == "laeuft"
+    c.gib_ordner_frei()
+    assert a.nimm_ordner(True)[1], "der eigene Lauf muss von der fremden Arbeit erfahren"
+    a.gib_ordner_frei()
+    assert not mc_sitzung.belegung("/p")
+    for s in (a, c, anders, offen):
+        s.ende()
+
+
+def test_absturz_gibt_den_ordner_frei(heim):
+    p = subprocess.Popen([sys.executable, "-c", f"import sys; sys.path.insert(0, {WURZEL!r})\nimport mc_sitzung, time\n"
+                          "s = mc_sitzung.Sitzung('/p', 'm', True); s.nimm_ordner(True); print('da', flush=True); time.sleep(30)"],
+                         stdout=subprocess.PIPE, text=True, env=dict(os.environ))
+    p.stdout.readline()
+    assert len(mc_sitzung.belegung("/p")) == 1
+    p.kill()
+    p.wait()
+    assert not mc_sitzung.belegung("/p")
+
+
+def test_oberflaeche_fragt_bei_belegtem_ordner(web, heim, monkeypatch):
+    ort = os.path.realpath(heim / "projekte" / "alpha")
+    keks = anmelden(web)
+    gestartet = []
+    monkeypatch.setattr(mc_web, "starte_lauf", lambda *a, **k: gestartet.append((a, k)) or "neu")
+    a = mc_sitzung.Sitzung(ort, "m", True, fern=mc_sitzung.neue_id(), auftrag="Der erste")
+    a.nimm_ordner(True)
+    offen = mc_sitzung.Sitzung(ort, "m", True, fern=mc_sitzung.neue_id())
+    alt = mc_sitzung.Sitzung(ort, "m", True, fern=mc_sitzung.neue_id())
+    alt.sichere([])
+    alt.ende()
+    wege = [("/api/start", {"ort": "projekte/alpha", "auftrag": "x"}), (f"/api/s/{alt.id}/weiter", {"text": "x"}),
+            (f"/api/s/{offen.id}/senden", {"art": "hinweis", "text": "x"})]
+    for weg, daten in wege:
+        code, d, _ = web(weg, daten, keks=keks)
+        assert code == 409 and d["laeuft"]["id"] == a.id and d["laeuft"]["titel"] == "Der erste", weg
+        assert web(weg, {**daten, "danach": True}, keks=keks)[0] == 200, weg
+    assert len(gestartet) == 2
+    code, d, _ = web("/api/start", {"ort": "projekte/alpha", "neu": "unter", "auftrag": "x"}, keks=keks)
+    assert code == 409 and d["ort"] == "projekte/alpha/unter"
+    assert web(f"/api/s/{a.id}/senden", {"art": "hinweis", "text": "Zusatz"}, keks=keks)[0] == 200
+    assert web(f"/api/s/{offen.id}/senden", {"art": "stopp"}, keks=keks)[0] == 200
+    a.gib_ordner_frei()
+    assert web(*wege[0], keks=keks)[0] == 200
+    a.ende()
+    offen.ende()

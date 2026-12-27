@@ -131,6 +131,7 @@ dialog h2 { font-size: 20px; margin-bottom: 8px; }
 .ordner-liste button { display: block; width: 100%; border: 0; border-radius: 0; background: none; text-align: left; font-weight: 400; overflow: hidden; text-overflow: ellipsis; }
 .ordner-liste button:hover { background: var(--surface-2); }
 .ordner-liste p { padding: 8px 16px; }
+.zitat { margin: 12px 0; padding: 12px; border-radius: var(--r1); background: var(--surface-2); max-height: 25dvh; overflow-y: auto; overflow-wrap: anywhere; }
 .verweis { min-height: 32px; padding: 0; border: 0; background: none; color: var(--accent); }
 .verweis:hover { background: none; text-decoration: underline; }
 .warnung { margin-top: 12px; padding: 12px; border-radius: var(--r1); background: var(--warn-soft); font-size: 14px; }
@@ -153,6 +154,8 @@ summary { min-height: 32px; font-weight: 600; font-size: 14px; cursor: pointer; 
   .kopf, .reiter, .rolle, .frage, .eingabe, .lauf > .anhaenge { padding-left: 16px; padding-right: 16px; }
   .kopf-knoepfe button, .kopf-knoepfe .knopf { padding: 0 12px; }
   .kopf { flex-wrap: wrap; }
+  #belegt-dialog .dialog-knoepfe { flex-direction: column-reverse; }
+  #belegt-dialog .dialog-knoepfe button { width: 100%; min-height: 48px; }
   .kopf-text { flex-basis: calc(100% - 60px); }
   .kopf-knoepfe:not(:has(> :not([hidden]))) { display: none; }
   .kopf-knoepfe { width: 100%; }

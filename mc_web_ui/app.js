@@ -13,7 +13,7 @@ async function hole(weg, daten, signal) {
   }
   const antwort = await r.json().catch(() => ({}));
   if (r.status === 401 && weg !== '/api/anmelden') zeigeAnmeldung();
-  if (!r.ok) { const f = new Error(antwort.fehler || 'Das hat nicht geklappt.'); f.code = r.status; throw f; }
+  if (!r.ok) { const f = new Error(antwort.fehler || 'Das hat nicht geklappt.'); f.code = r.status; f.daten = antwort; throw f; }
   return antwort;
 }
 function neu(art, klasse, text) {
@@ -47,6 +47,7 @@ function standText(s) {
   const st = s.stand.stand;
   if (st === 'wartet') return s.stand.typ === 'auftrag' ? ['bereit', ''] : ['wartet auf dich', 's-wartet'];
   if (st === 'laeuft') return [s.art === 'app' && !s.stand.app ? 'startet' : 'läuft', 's-laeuft'];
+  if (st === 'ansteht') return ['in der Warteschlange', ''];
   if (st === 'pause') return ['Pause', 's-wartet'];
   if (st === 'fertig') return s.stand.ok === false ? ['beendet, unfertig', 's-schlecht'] : ['fertig', 's-gut'];
   return st === 'gestoppt' ? ['gestoppt', ''] : ['abgebrochen', 's-schlecht'];
@@ -141,10 +142,10 @@ $('nach-unten').onclick = () => { $('verlauf').scrollTop = $('verlauf').scrollHe
 $('verlauf').addEventListener('load', e => { if (e.target.tagName === 'IMG' && $('nach-unten').hidden) $('verlauf').scrollTop = $('verlauf').scrollHeight; }, true);
 
 function zeigeStand() {
-  const s = lauf, st = s.stand, [text] = standText(s), unten = amEnde();
+  const s = lauf, st = s.stand, text = st.hinter ? `wartet auf „${st.hinter}“` : standText(s)[0], unten = amEnde();
   $('titel').textContent = s.titel || 'Noch kein Auftrag'; $('titel').title = s.titel || '';
   $('unter').textContent = s.art === 'app' ? `${s.projekt}, ${text}` : `${s.projekt}, ${s.modell}, ${text}${s.auto ? ', selbstständig' : ''}`;
-  $('pause').hidden = !s.lebt || st.stand === 'wartet' || s.art === 'app'; $('stopp').hidden = !s.lebt;
+  $('pause').hidden = !s.lebt || st.stand === 'wartet' || st.stand === 'ansteht' || s.art === 'app'; $('stopp').hidden = !s.lebt;
   $('pause').textContent = st.stand === 'pause' ? 'Weiter' : 'Pause';
   $('stopp').textContent = st.typ === 'auftrag' && st.stand === 'wartet' ? 'Beenden' : 'Stopp';
   $('loeschen').hidden = s.lebt; $('eingabe').hidden = s.art === 'app' || !(s.lebt || s.weiter);
@@ -242,8 +243,21 @@ $('r-diff').onclick = async () => {
 $('details').onchange = e => $('verlauf').classList.toggle('mit-technik', e.target.checked);
 
 /* ---------- Steuern ---------- */
-async function sende(art, text = '', frage = '') {
-  try { await hole(`/api/s/${offen}/senden`, { art, text, frage }); return true; } catch (f) { melde(f.message); return false; }
+async function sende(art, text = '', frage = '', danach = false) {
+  try { await hole(`/api/s/${offen}/senden`, { art, text, frage, danach }); return true; } catch (f) {
+    if (f.daten?.laeuft) return !!await loeseBelegt(f.daten.laeuft, text, () => sende(art, text, frage, true));
+    melde(f.message); return false;
+  }
+}
+/* Im Ordner arbeitet schon ein Auftrag: dort als Zusatz anhaengen, danach starten oder lassen. */
+async function loeseBelegt(laeuft, text, danach) {
+  const d = $('belegt-dialog'); $('belegt-titel').textContent = laeuft.titel || 'Ohne Titel'; d.returnValue = '';
+  const wahl = await new Promise(ja => { d.onclose = () => ja(d.returnValue); d.showModal(); });
+  if (wahl === 'danach') return danach();
+  if (wahl !== 'zusatz') return false;
+  try { await hole(`/api/s/${laeuft.id}/senden`, { art: 'hinweis', text }); } catch (f) { melde(f.message); return false; }
+  await ladeListe(); location.hash = laeuft.id; melde('Als Zusatz geschickt. mc liest ihn vor dem nächsten Schritt.');
+  return 'zusatz';
 }
 async function antworte(text) {
   const kennung = lauf.stand.frage; antwortet = kennung; zeigeStand();
@@ -261,15 +275,18 @@ $('loesch-dialog').onclose = async () => {
   if (!ja) return;
   try { await hole(`/api/s/${offen}/loeschen`, {}); location.hash = ''; await ladeListe(); melde('Sitzung gelöscht.'); } catch (f) { melde(f.message); }
 };
-async function macheWeiter(text) {
+async function macheWeiter(text, danach = false) {
   const id = offen;
-  try { await hole(`/api/s/${id}/weiter`, { text }); } catch (f) { melde(f.message); return false; }
+  try { await hole(`/api/s/${id}/weiter`, { text, danach }); } catch (f) {
+    if (f.daten?.laeuft) return !!await loeseBelegt(f.daten.laeuft, text, () => macheWeiter(text, true));
+    melde(f.message); return false;
+  }
   if (id === offen) { antwortet = ''; appSicht = ''; folge(id, -1); }
   ladeListe(); return true;
 }
 async function sendeZusatz(text) {
   const ok = await sende('hinweis', text);
-  if (ok) melde(lauf.stand.stand === 'pause' ? 'mc liest das, sobald es weitergeht.' : 'mc liest das vor dem nächsten Schritt.');
+  if (ok) melde(['pause', 'ansteht'].includes(lauf.stand.stand) ? 'mc liest das, sobald es weitergeht.' : 'mc liest das vor dem nächsten Schritt.');
   return ok;
 }
 function wachse() { const t = $('text'); t.style.height = 'auto'; t.style.height = t.scrollHeight + 2 + 'px'; }
@@ -401,9 +418,15 @@ $('neu-form').onsubmit = async e => {
       for (const datei of [...neueDateien]) fertig.push(await ladeHoch(datei, `ort=${encodeURIComponent(ziel)}`, p => { $('n-los').textContent = `Lädt hoch, ${p} %`; }));
       auftrag += `\n\n${dateiText(fertig)}`;
     }
-    const d = await hole('/api/start', { ort: ziel, neu: $('n-name').value, auftrag, auto: $('n-auto').checked });
+    const start = { ort: ziel, neu: $('n-name').value, auftrag, auto: $('n-auto').checked };
+    let d;
+    try { d = await hole('/api/start', start); } catch (f) {
+      if (!f.daten?.laeuft) throw f;
+      d = await loeseBelegt(f.daten.laeuft, auftrag, () => hole('/api/start', { ...start, ort: f.daten.ort, neu: '', danach: true }));
+      if (!d) { $('n-los').disabled = false; $('n-los').textContent = 'Starten'; return; }
+    }
     localStorage.setItem('mc-ort', sammel); neueDateien = []; $('n-anhaenge').replaceChildren(); $('n-anhaenge').hidden = true;
-    $('neu-dialog').close(); $('n-auftrag').value = ''; $('n-name').value = ''; await ladeListe(); location.hash = d.id;
+    $('neu-dialog').close(); $('n-auftrag').value = ''; $('n-name').value = ''; if (d !== 'zusatz') { await ladeListe(); location.hash = d.id; }
   } catch (f) { $('n-fehler').textContent = f.message; }
   $('n-los').disabled = false; $('n-los').textContent = 'Starten';
 };
