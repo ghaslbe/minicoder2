@@ -67,9 +67,11 @@
           <button id="nein">Ablehnen</button>
         </div>
       </div>
+      <div id="anhaenge" class="anhaenge" hidden></div>
       <form id="eingabe" class="eingabe">
         <label for="text" class="versteckt">Nachricht</label>
         <textarea id="text" rows="1"></textarea>
+        <button type="button" id="anhang" aria-label="Dateien hochladen" title="Dateien hochladen"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 11.5l-8.2 8.2a5 5 0 01-7.1-7.1l8.5-8.5a3.4 3.4 0 014.8 4.8l-8.5 8.5a1.7 1.7 0 01-2.4-2.4l7.8-7.8"/></svg></button>
         <button class="haupt" id="senden">Senden</button>
       </form>
     </div>
@@ -88,6 +90,8 @@
     <input id="n-name" autocomplete="off" autocapitalize="none" maxlength="62" placeholder="z.B. tetris">
     <label for="n-auftrag">Was soll gebaut werden?</label>
     <textarea id="n-auftrag" rows="5" required></textarea>
+    <div class="mitgeben"><button type="button" id="n-anhang">Dateien mitgeben</button><span class="leise">CSV, Excel, PDF, Bilder, alles geht</span></div>
+    <div id="n-anhaenge" class="anhaenge" hidden></div>
     <label class="wahl"><input type="checkbox" id="n-auto"> <span>Selbstständig arbeiten<small>Ohne Haken fragt mc vor jeder Änderung und jedem Kommando.</small></span></label>
     <p id="n-fehler" class="fehler" role="alert"></p>
     <div class="dialog-knoepfe"><button type="button" id="n-zu">Abbrechen</button><button class="haupt" id="n-los">Starten</button></div>
@@ -100,6 +104,7 @@
     <div class="dialog-knoepfe"><button value="nein">Weiterlaufen lassen</button><button value="ja" class="gefahr">Stoppen</button></div>
   </form>
 </dialog>
+<input type="file" id="dateiwahl" multiple hidden>
 <div id="toast" class="toast" role="status" hidden></div>
 <script src="/app.js"></script>
 </body>

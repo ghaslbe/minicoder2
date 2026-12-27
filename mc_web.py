@@ -21,12 +21,14 @@ import os
 import re
 import secrets
 import select
+import shutil
 import socket
 import socketserver
 import subprocess
 import sys
 import threading
 import time
+import unicodedata
 from urllib.parse import parse_qs, urlsplit
 
 import mc_sitzung
@@ -38,6 +40,7 @@ OBERFLAECHE = {"/": ("index.html", "text/html"), "/app.css": ("app.css", "text/c
 ANMELDUNG_GILT = 30 * 86400
 MAX_POST = 400_000
 MAX_AUFTRAG = 100_000
+UPLOADS = "uploads"
 NAME_MUSTER = re.compile(r"^[A-Za-z0-9ÄÖÜäöüß][A-Za-z0-9ÄÖÜäöüß _-]{0,59}$")
 
 
@@ -249,6 +252,62 @@ class Projekte:
         except FileExistsError:
             raise ValueError("Diesen Unterordner gibt es schon. Waehle ihn in der Liste aus.") from None
         return f"{ort}/{name}"
+
+
+def dateiname(name):
+    """Ein harmloser Name im Zielordner: kein Pfad, nicht versteckt, nicht zu lang."""
+    name = unicodedata.normalize("NFC", name.replace("\\", "/").rsplit("/", 1)[-1])
+    name = "".join(z for z in name if z.isprintable()).strip().lstrip(".-").strip()
+    stamm, endung = os.path.splitext(name)
+    while stamm and len((stamm + endung).encode()) > 180:
+        stamm = stamm[:-1]
+    return stamm + endung if stamm else ""
+
+
+def speichere_upload(projekt, name, strom, laenge):
+    """Legt eine Datei unter uploads/ ab, ohne je etwas zu ueberschreiben.
+    Liefert den Pfad im Projekt. uploads/ bleibt aus Git heraus: dort liegen
+    oft echte Daten, die nicht mit dem Code weitergegeben werden sollen."""
+    name = dateiname(name)
+    if not name:
+        raise ValueError("Diese Datei hat keinen brauchbaren Namen.")
+    ziel = os.path.join(projekt, UPLOADS)
+    os.makedirs(ziel, exist_ok=True)
+    if os.path.realpath(ziel) != ziel:
+        raise ValueError(f"{UPLOADS} ist ein Verweis auf einen anderen Ordner.")
+    if shutil.disk_usage(ziel).free < laenge + 500_000_000:
+        raise ValueError("Auf dem Rechner ist nicht genug Platz frei.")
+    try:
+        with open(os.path.join(ziel, ".gitignore"), "x") as f:
+            f.write("*\n")
+    except FileExistsError:
+        pass
+    teil = os.path.join(ziel, f".teil-{secrets.token_hex(8)}")
+    try:
+        with open(teil, "xb") as f:
+            offen = laenge
+            while offen:
+                stueck = strom.read(min(offen, 1 << 20))
+                if not stueck:
+                    raise ValueError("Die Uebertragung ist abgebrochen.")
+                f.write(stueck)
+                offen -= len(stueck)
+        stamm, endung = os.path.splitext(name)
+        for nr in range(1, 1000):
+            frei = name if nr == 1 else f"{stamm}-{nr}{endung}"
+            try:
+                os.link(teil, os.path.join(ziel, frei))       # scheitert, wenn es den Namen gibt
+                return f"{UPLOADS}/{frei}"
+            except FileExistsError:
+                continue
+            except OSError:            # Dateisystem ohne harte Verweise (exFAT)
+                if not os.path.lexists(os.path.join(ziel, frei)):
+                    os.rename(teil, os.path.join(ziel, frei))
+                    return f"{UPLOADS}/{frei}"
+        raise ValueError("Zu viele Dateien mit diesem Namen.")
+    finally:
+        if os.path.exists(teil):
+            os.unlink(teil)
 
 
 def starte_lauf(pfad, auftrag, auto, app=False):
@@ -522,7 +581,7 @@ class Anfrage(http.server.BaseHTTPRequestHandler):
                 ort = next(iter(self.server.projekte.wurzeln))
             try:
                 return self._json({"ort": ort, "ordner": self.server.projekte.liste(ort), "mehrere": len(self.server.projekte.wurzeln) > 1,
-                                   "startbar": self.server.projekte.startbar(ort)})
+                                   "startbar": self.server.projekte.startbar(ort), "max_mb": self.server.max_mb})
             except (ValueError, OSError) as e:
                 return self._fehler(400, str(e) if isinstance(e, ValueError) else "Dieser Ordner ist nicht lesbar.")
         m = re.fullmatch(r"/api/s/([0-9a-f-]+)/(verlauf|aenderungen|app|bild/(\d{1,6})\.png)", teile.path)
@@ -584,6 +643,8 @@ class Anfrage(http.server.BaseHTTPRequestHandler):
         # Der eigene Kopf laesst sich von fremden Seiten nicht mitschicken.
         if self.headers.get("X-MC") != "1" or (herkunft and urlsplit(herkunft).netloc != self.headers.get("Host")):
             return self._fehler(403, "Anfrage kommt nicht von dieser Oberflaeche.")
+        if urlsplit(self.path).path == "/api/hochladen":
+            return self._hochladen(parse_qs(urlsplit(self.path).query))
         try:
             laenge = int(self.headers.get("Content-Length") or 0)
         except ValueError:
@@ -603,6 +664,11 @@ class Anfrage(http.server.BaseHTTPRequestHandler):
         if self.path == "/api/abmelden":
             self.server.anmeldungen.weg(self._marke())
             return self._json({"ok": True}, kopf=[("Set-Cookie", f"{self._cookie_name()}=; Max-Age=0; Path=/; HttpOnly; SameSite=Strict")])
+        if self.path == "/api/ordner":
+            try:
+                return self._json({"ort": self.server.projekte.neu(str(daten.get("ort") or ""), str(daten.get("neu") or ""))})
+            except (ValueError, OSError) as e:
+                return self._fehler(400, str(e))
         if self.path == "/api/start":
             return self._start(daten)
         m = re.fullmatch(r"/api/s/([0-9a-f-]+)/(senden|app)", self.path)
@@ -618,6 +684,30 @@ class Anfrage(http.server.BaseHTTPRequestHandler):
             return self._fehler(409, "Dieser Lauf ist schon zu Ende.")
         mc_sitzung.sende(pfad, art, text, str(daten.get("frage") or ""))
         self._json({"ok": True})
+
+    def _hochladen(self, frage):
+        """Eine Datei als roher Anfrageinhalt, fuer einen Ordner oder eine Sitzung."""
+        if not self._angemeldet():
+            return self._fehler(401, "Bitte anmelden.")
+        projekte, ort = self.server.projekte, frage.get("ort", [""])[0]
+        sitzung = sitzung_pfad(frage.get("sitzung", [""])[0])
+        if sitzung:
+            ort = projekte.ort(os.path.realpath(mc_sitzung.lies_json(os.path.join(sitzung, "meta.json")).get("projekt") or "/"))
+        if not projekte.startbar(ort):
+            return self._fehler(403, "Dieses Projekt liegt nicht in einem freigegebenen Ordner (--ordner oder --projekt).")
+        try:
+            laenge = int(self.headers.get("Content-Length") or -1)
+        except ValueError:
+            laenge = -1
+        if laenge < 0:
+            return self._fehler(411, "Die Groesse der Datei fehlt.")
+        if laenge > self.server.max_mb * 1_000_000:
+            return self._fehler(413, f"Die Datei ist groesser als {self.server.max_mb} MB (mc_web.py --max-mb).")
+        try:
+            pfad = speichere_upload(projekte.pfad(ort), frage.get("name", [""])[0], self.rfile, laenge)
+        except (ValueError, OSError) as e:
+            return self._fehler(400, str(e))
+        self._json({"pfad": pfad, "groesse": laenge})
 
     def _anmelden(self, passwort):
         wer = self.client_address[0]
@@ -661,11 +751,12 @@ class Anfrage(http.server.BaseHTTPRequestHandler):
 class Server(http.server.ThreadingHTTPServer):
     daemon_threads = True
 
-    def __init__(self, adresse, projekte, namen=(), anmeldungen=None, apps=None):
+    def __init__(self, adresse, projekte, namen=(), anmeldungen=None, apps=None, max_mb=500):
         if ":" in adresse[0]:
             self.address_family = socket.AF_INET6
         super().__init__(adresse, Anfrage)
         self.start_schloss = threading.Lock()
+        self.max_mb = max_mb
         self.projekte = projekte
         self.namen = {n.lower() for n in namen}
         self.anmeldungen = anmeldungen or Anmeldungen()
@@ -681,6 +772,7 @@ def main():
                     help="zusaetzliche Adresse, z.B. die VPN-Adresse dieses Rechners (Standard: nur 127.0.0.1)")
     ap.add_argument("--port", type=int, default=5080)      # 5060 und 5061 sperrt Chrome
     ap.add_argument("--name", action="append", default=[], help="Rechnername, unter dem die Seite aufgerufen werden darf")
+    ap.add_argument("--max-mb", type=int, default=500, help="groesste Datei beim Hochladen in MB (Standard: 500)")
     ap.add_argument("--passwort", action="store_true", help="Passwort neu setzen und beenden")
     args = ap.parse_args()
     if mc_sitzung.fcntl is None:
@@ -704,7 +796,7 @@ def main():
     apps = Apps(hosts, args.port, anmeldungen, {n.lower() for n in args.name})
     for host in hosts:
         try:
-            server.append(Server((host, args.port), projekte, args.name, anmeldungen, apps))
+            server.append(Server((host, args.port), projekte, args.name, anmeldungen, apps, args.max_mb))
         except OSError as e:
             raise SystemExit(f"{host}:{args.port} ist nicht nutzbar: {e}")
         print(f"mc im Browser: http://{f'[{host}]' if ':' in host else host}:{args.port}")

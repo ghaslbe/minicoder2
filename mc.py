@@ -2791,10 +2791,37 @@ def _closest_paths_hint(path, limit=3):
     return " Meintest du: " + ", ".join(treffer) + "?"
 
 
+BILD_ENDUNGEN = (".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp", ".svg")
+
+
+def _binaer_hinweis(path):
+    """Excel, PDF, Bild, ZIP …: als Text gelesen kaeme nur Zeichensalat, der den
+    Kontext fuellt. Stattdessen sagen, womit man an den Inhalt kommt."""
+    try:
+        with _project_open(path, "rb") as f:
+            kopf = f.read(8192)
+            groesse = f.seek(0, os.SEEK_END)
+    except Exception:
+        return ""                  # den Fehler meldet das eigentliche Lesen
+    if b"\0" not in kopf and not kopf.startswith((b"%PDF-", b"\xff\xd8\xff")):
+        return ""
+    if kopf.startswith((b"\xff\xfe", b"\xfe\xff")):
+        weg = "Es ist UTF-16-Text: mit run und Python (encoding=\"utf-16\") lesen."
+    elif path.lower().endswith(BILD_ENDUNGEN):
+        weg = "Es ist ein Bild: mit browser_check (path) oeffnen, dann siehst du es, sofern du Bilder sehen kannst."
+    else:
+        weg = ("Lies es mit einem run-Kommando und einem passenden Programm oder Python-Modul "
+               "(xlsx, docx und zip sind ZIP-Archive, das kann zipfile aus der Standardbibliothek).")
+    return f"{path} ist keine Textdatei ({groesse} Bytes). {weg}"
+
+
 def do_read_file(args):
     global EXPLORED
     EXPLORED = True
     path = args.get("path", "")
+    hinweis = _binaer_hinweis(path)
+    if hinweis:
+        return True, hinweis
     try:
         with _project_open(path, "r", encoding="utf-8", errors="replace") as f:
             content = f.read()

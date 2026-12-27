@@ -158,11 +158,12 @@ def web(heim):
             kopf["Cookie"] = keks
         if daten is not None:
             kopf.setdefault("X-MC", "1")
-        c.request("GET" if daten is None else "POST", weg, None if daten is None else json.dumps(daten), kopf)
+        c.request("GET" if daten is None else "POST", weg, daten if daten is None or isinstance(daten, bytes) else json.dumps(daten), kopf)
         r = c.getresponse()
         inhalt = r.read()
         c.close()
         return r.status, (json.loads(inhalt) if "json" in r.getheader("Content-Type") else inhalt), r
+    ruf.server = server
     yield ruf
     server.shutdown()
     server.server_close()
@@ -342,3 +343,69 @@ def test_startregel_nur_wo_sie_gebraucht_wird(tmp_path, monkeypatch):
     assert "mc-start.json" not in mc.system_prompt(True)
     (tmp_path / "mc-start.json").write_text("{}")
     assert "mc-start.json" in mc.system_prompt(True)
+
+
+# ------------------------------ Dateien hochladen ------------------------------
+
+def lade_hoch(web, keks, name, inhalt, ort="projekte/alpha", **kopf):
+    from urllib.parse import quote
+    return web(f"/api/hochladen?ort={quote(ort)}&name={quote(name)}", inhalt, keks=keks, **kopf)
+
+
+def test_hochladen_jeder_art_ohne_ueberschreiben(web, heim):
+    keks = anmelden(web)
+    ziel = heim / "projekte" / "alpha" / "uploads"
+    roh = bytes(range(256)) * 9000
+    assert lade_hoch(web, keks, "Umsätze 2026.csv", b"a;b\n1;2\n")[1]["pfad"] == "uploads/Umsätze 2026.csv"
+    assert lade_hoch(web, keks, "Umsätze 2026.csv", roh)[1]["pfad"] == "uploads/Umsätze 2026-2.csv"
+    assert lade_hoch(web, keks, "leer.xyz", b"")[0] == 200
+    assert (ziel / "Umsätze 2026.csv").read_bytes() == b"a;b\n1;2\n" and (ziel / "Umsätze 2026-2.csv").read_bytes() == roh
+    assert (ziel / ".gitignore").read_text() == "*\n"
+    assert not [n for n in os.listdir(ziel) if n.startswith(".teil")]
+
+
+def test_hochladen_bleibt_im_ordner(web, heim):
+    keks = anmelden(web)
+    alpha = heim / "projekte" / "alpha"
+    for name, wird in (("../../x.sh", "x.sh"), ("/etc/passwd", "passwd"), ("..\\..\\y.txt", "y.txt"), (".gitignore", "gitignore"),
+                       ("-rf", "rf"), ("a\nb.txt", "ab.txt")):
+        assert lade_hoch(web, keks, name, b"1")[1]["pfad"] == "uploads/" + wird, name
+    for name in ("", "..", "/", "..."):
+        assert lade_hoch(web, keks, name, b"1")[0] == 400, name
+    assert len(lade_hoch(web, keks, "ä" * 400 + ".csv", b"1")[1]["pfad"].encode()) < 200
+    for ort in ("projekte", "projekte/..", "projekte/verweis", "/etc"):
+        assert lade_hoch(web, keks, "x", b"1", ort=ort)[0] == 403, ort
+    (alpha / "innen").mkdir()
+    (alpha / "innen" / "uploads").symlink_to(heim)
+    assert lade_hoch(web, keks, "x", b"1", ort="projekte/alpha/innen")[0] == 400
+    assert not (heim / "x").exists()
+
+
+def test_hochladen_nur_angemeldet_und_begrenzt(web, heim, monkeypatch):
+    assert lade_hoch(web, "", "x.csv", b"1")[0] == 401
+    keks = anmelden(web)
+    assert lade_hoch(web, keks, "x.csv", b"1", X_MC="0")[0] == 403
+    monkeypatch.setattr(web.server, "max_mb", 0)
+    assert lade_hoch(web, keks, "x.csv", b"1")[0] == 413
+    assert not (heim / "projekte" / "alpha" / "uploads").exists()
+
+
+def test_abgebrochene_uebertragung_hinterlaesst_nichts(tmp_path):
+    import io
+    ort = os.path.realpath(tmp_path)
+    with pytest.raises(ValueError):
+        mc_web.speichere_upload(ort, "x.csv", io.BytesIO(b"nur ein Teil"), 5000)
+    assert os.listdir(os.path.join(ort, "uploads")) == [".gitignore"]
+
+
+def test_mc_liest_binaerdateien_nicht_als_text(tmp_path, monkeypatch):
+    import mc
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(mc, "PROJECT_ROOT", os.path.realpath(tmp_path))
+    for name, inhalt, wort in (("t.xlsx", b"PK\3\4\0\0", "zipfile"), ("b.jpg", b"\xff\xd8\xff\xe0abc", "browser_check"),
+                               ("r.pdf", b"%PDF-1.7 abc", "run"), ("u.csv", "a;ä".encode("utf-16"), "utf-16")):
+        (tmp_path / name).write_bytes(inhalt)
+        ok, text = mc.do_read_file({"path": name})
+        assert ok and wort in text and "keine Textdatei" in text, name
+    (tmp_path / "n.csv").write_bytes("a;ä\n".encode("latin-1"))
+    assert "a;" in mc.do_read_file({"path": "n.csv"})[1]

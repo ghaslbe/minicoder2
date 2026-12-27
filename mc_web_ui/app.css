@@ -101,6 +101,16 @@ svg { width: 22px; height: 22px; fill: none; stroke: currentColor; stroke-width:
 .frage p { max-height: 30dvh; overflow-y: auto; font-weight: 600; white-space: pre-wrap; overflow-wrap: anywhere; }
 .frage-knoepfe { display: flex; gap: 8px; margin-top: 8px; }
 .eingabe { display: flex; align-items: flex-end; gap: 8px; padding: 12px 24px max(12px, env(safe-area-inset-bottom)); border-top: 1px solid var(--border); }
+.eingabe > button { flex: none; }
+#anhang { width: 44px; padding: 0; display: grid; place-items: center; }
+.anhaenge { display: flex; flex-wrap: wrap; gap: 8px; padding: 12px 24px 0; }
+dialog .anhaenge { padding: 8px 0 0; }
+.anhaenge > span { display: inline-flex; align-items: center; gap: 8px; max-width: 100%; padding: 4px 4px 4px 12px; border-radius: var(--r1); background: var(--surface-2); font-size: 13px; }
+.anhaenge i { font-style: normal; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.anhaenge em { font-style: normal; color: var(--muted); white-space: nowrap; }
+.anhaenge button { min-height: 28px; padding: 0 8px; border: 0; background: none; color: var(--muted); }
+.mitgeben { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 12px; margin-top: 12px; }
+.lauf.zieht { outline: 2px dashed var(--accent); outline-offset: -8px; }
 .eingabe textarea { max-height: 40dvh; resize: none; }
 
 dialog { width: min(520px, calc(100vw - 32px)); margin: auto; padding: 24px; border: 1px solid var(--border); border-radius: var(--r2); background: var(--bg); color: var(--text); box-shadow: var(--shadow); }
@@ -129,7 +139,7 @@ dialog h2 { font-size: 20px; margin-bottom: 8px; }
   .app.offen .leiste { display: none; }
   .app.offen .blatt { display: block; }
   .nur-schmal { display: grid; place-items: center; width: 40px; padding: 0; margin-left: -8px; }
-  .kopf, .reiter, .rolle, .frage, .eingabe { padding-left: 16px; padding-right: 16px; }
+  .kopf, .reiter, .rolle, .frage, .eingabe, .lauf > .anhaenge { padding-left: 16px; padding-right: 16px; }
   .kopf-knoepfe button, .kopf-knoepfe .knopf { padding: 0 12px; }
   .kopf { flex-wrap: wrap; }
   .kopf-text { flex-basis: calc(100% - 60px); }

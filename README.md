@@ -1560,6 +1560,13 @@ Projektgrenze wie alle Kommandos des Modells.
 
 ![Tetris mit Vite und Flask, aus einem Satz gebaut und über die Oberfläche gestartet](docs/screenshots/mc-web-tetris.png)
 
+**Dateien mitgeben.** Beim neuen Auftrag, über die Büroklammer oder per
+Hineinziehen lädst du Dateien jeder Art hoch, z.B. eine CSV zum Auswerten. Sie
+landen in `uploads/` im Projekt, überschreiben nie etwas und bleiben aus Git
+heraus. mc erfährt den Pfad mit deiner Nachricht. Größer als 500 MB nur mit
+`--max-mb`. Excel, PDF und Ähnliches liest mc mit Python; Bilder sieht das
+Modell, wenn es Bilder versteht.
+
 **Vom Handy über ein VPN** (WireGuard, Tailscale …): zusätzlich die
 VPN-Adresse des Rechners angeben, z.B. `--host 10.8.0.1`. Beim Aufruf über einen
 Rechnernamen auch `--name mein-mac.example`.
