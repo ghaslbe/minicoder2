@@ -1603,8 +1603,14 @@ stellen. Unter macOS verhindert die Projektgrenze, dass Kommandos des Modells
 sich selbst etwas freigeben; ohne diese Durchsetzung (`sandbox-exec`) ist das
 nicht garantiert.
 
-`mc.py` legt dafür jeden Lauf unter `~/.mc/sitzungen` ab (nur für dich lesbar,
-die letzten 60 bleiben erhalten). `MC_SITZUNG=0` schaltet das ab. Rückfragen von
+**Später weitermachen:** Öffne eine beendete Sitzung und schreib den nächsten
+Auftrag. Das Modell kennt das bisherige Gespräch, auch nach einem Neustart des
+Rechners. Das geht für Projekte in den freigegebenen Ordnern. **Löschen**
+entfernt eine beendete Sitzung; die Dateien im Projekt bleiben.
+
+`mc.py` legt jeden Lauf unter `~/.mc/sitzungen/<Datum-Uhrzeit-Kürzel>/` ab, nur
+für dich lesbar. Sitzungen aus der Oberfläche bleiben, bis du sie löschst, von
+Läufen im Terminal die letzten 60. `MC_SITZUNG=0` schaltet das ab. Rückfragen von
 `po.py` selbst erscheinen dort noch nicht, wohl aber die `mc.py`-Läufe, die es
 startet.
 

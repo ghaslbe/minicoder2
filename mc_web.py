@@ -125,6 +125,7 @@ def beschreibe(pfad):
         stand = {"stand": "abgebrochen", "zeit": stand.get("zeit")}
     return {"id": meta.get("id"), "titel": meta.get("titel") or "", "projekt": os.path.basename(meta.get("projekt") or ""),
             "modell": (meta.get("modell") or "").split("/")[-1], "auto": meta.get("auto"), "start": meta.get("start"),
+            "zuletzt": meta.get("fortgesetzt") or meta.get("start"),
             "art": meta.get("art") or "", "lebt": am_leben, "stand": stand}
 
 
@@ -134,7 +135,7 @@ def sitzungen():
     except OSError:
         return []
     alle = [b for b in (beschreibe(os.path.join(mc_sitzung.ordner(), n)) for n in namen) if b]
-    return sorted(alle, key=lambda b: not b["lebt"])
+    return sorted(alle, key=lambda b: (not b["lebt"], -(b["zuletzt"] or 0)))
 
 
 def verlauf(pfad, ab):
@@ -311,14 +312,16 @@ def speichere_upload(projekt, name, strom, laenge):
             os.unlink(teil)
 
 
-def starte_lauf(pfad, auftrag, auto, app=False):
+def starte_lauf(pfad, auftrag, auto, app=False, weiter=""):
     """Startet mc.py losgeloest von diesem Server; liefert die Sitzungs-ID.
-    app=True startet das fertige Projekt statt eines Auftrags."""
-    kennung = mc_sitzung.neue_id()
+    app=True startet das fertige Projekt statt eines Auftrags, weiter=<ID>
+    setzt eine beendete Sitzung fort."""
+    kennung, beginn = weiter or mc_sitzung.neue_id(), time.time()
     os.makedirs(mc_sitzung.ordner(), mode=0o700, exist_ok=True)
     ausgabe = os.path.join(mc_sitzung.ordner(), f".start-{kennung}.log")
     befehl = [sys.executable, "-u", os.path.join(HIER, "mc.py"), "--dir", pfad] + (["--start", "--yes"] if app else ["--yes"] if auto else [])
-    umgebung = {**mc_konf.umgebung_fuer(pfad, os.environ), "MC_FERN": kennung, "MC_FERN_AUFTRAG": auftrag, "MC_SITZUNG": "1"}
+    umgebung = {**mc_konf.umgebung_fuer(pfad, os.environ), "MC_FERN": kennung, "MC_FERN_AUFTRAG": auftrag, "MC_SITZUNG": "1",
+                "MC_FERN_WEITER": "1" if weiter else ""}
     with open(os.open(ausgabe, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w") as f:
         prozess = subprocess.Popen(befehl, stdin=subprocess.DEVNULL, stdout=f, stderr=subprocess.STDOUT,
                                    env=umgebung, start_new_session=True)
@@ -327,7 +330,7 @@ def starte_lauf(pfad, auftrag, auto, app=False):
     grenze = time.time() + 20
     try:
         while time.time() < grenze:
-            if os.path.exists(meta):
+            if (mc_sitzung.lies_json(meta).get("zeit") or 0) >= beginn:
                 return kennung
             if prozess.poll() is not None:
                 break
@@ -640,6 +643,13 @@ class Anfrage(http.server.BaseHTTPRequestHandler):
                 antwort.update(port=self.server.apps.port_fuer(kennung, haupt["port"]), pfad=haupt.get("pfad") or "")
         return self._json(antwort)
 
+    def _fortsetzbar(self, pfad, b):
+        """Der Projektordner, wenn sich diese beendete Sitzung fortsetzen laesst, sonst ""."""
+        if b["lebt"] or b["art"] == "app" or not os.path.exists(os.path.join(pfad, "gespraech.json")):
+            return ""
+        ort = self.server.projekte.ort(os.path.realpath(mc_sitzung.lies_json(os.path.join(pfad, "meta.json")).get("projekt") or "/"))
+        return self.server.projekte.pfad(ort) if self.server.projekte.startbar(ort) else ""
+
     def _verlauf(self, pfad, frage):
         """Wartet bis zu 20 s auf etwas Neues, damit die Seite nicht staendig fragt."""
         try:
@@ -652,6 +662,7 @@ class Anfrage(http.server.BaseHTTPRequestHandler):
             b = beschreibe(pfad)
             if b is None:
                 return self._fehler(404, "Diese Sitzung gibt es nicht (mehr).")
+            b["weiter"] = bool(self._fortsetzbar(pfad, b))
             marke = f"{b['stand'].get('stand')}{b['stand'].get('zeit')}"
             ereignisse, bis, gekuerzt = verlauf(pfad, ab)
             if ereignisse or ab < 0 or marke != bekannt or time.time() > grenze:
@@ -702,12 +713,23 @@ class Anfrage(http.server.BaseHTTPRequestHandler):
             return self._json({"ok": True})
         if self.path == "/api/start":
             return self._start(daten)
-        m = re.fullmatch(r"/api/s/([0-9a-f-]+)/(senden|app)", self.path)
+        m = re.fullmatch(r"/api/s/([0-9a-f-]+)/(senden|app|weiter|loeschen)", self.path)
         pfad = sitzung_pfad(m.group(1)) if m else ""
         if not pfad:
             return self._fehler(404, "Diese Sitzung gibt es nicht (mehr).")
         if m.group(2) == "app":
             return self._app_starten(pfad)
+        if m.group(2) == "weiter":
+            return self._weiter(pfad, str(daten.get("text") or "").strip())
+        if m.group(2) == "loeschen":
+            with self.server.start_schloss:
+                try:
+                    mc_sitzung.loesche(pfad)
+                except ValueError:
+                    return self._fehler(409, "Diese Sitzung laeuft noch. Bitte zuerst stoppen.")
+                except OSError as e:
+                    return self._fehler(500, f"Loeschen fehlgeschlagen: {e.strerror}")
+            return self._json({"ok": True})
         art, text = daten.get("art"), str(daten.get("text") or "")
         if art not in ("hinweis", "antwort", "pause", "weiter", "stopp") or len(text) > MAX_AUFTRAG:
             return self._fehler(400, "Unbekannte Nachricht.")
@@ -766,6 +788,19 @@ class Anfrage(http.server.BaseHTTPRequestHandler):
             self._json({"id": starte_lauf(projekte.pfad(ort), auftrag, bool(daten.get("auto")))})
         except (ValueError, OSError) as e:
             self._fehler(400, str(e))
+
+    def _weiter(self, pfad, auftrag):
+        if not auftrag or len(auftrag) > MAX_AUFTRAG or "\0" in auftrag:
+            return self._fehler(400, "Bitte einen Auftrag eingeben.")
+        with self.server.start_schloss:
+            b = beschreibe(pfad)
+            ort = self._fortsetzbar(pfad, b) if b else ""
+            if not ort:
+                return self._fehler(409, "Diese Sitzung laesst sich nicht fortsetzen.")
+            try:
+                self._json({"id": starte_lauf(ort, auftrag, bool(b["auto"]), weiter=b["id"])})
+            except (ValueError, OSError) as e:
+                self._fehler(400, str(e))
 
     def _app_starten(self, pfad):
         ort = os.path.realpath(mc_sitzung.lies_json(os.path.join(pfad, "meta.json")).get("projekt") or "/")

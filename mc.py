@@ -6655,26 +6655,35 @@ def _ledger_block():
     return "\n".join(teile)
 
 
+def _jetzt():
+    return time.strftime("%d.%m.%Y %H:%M:%S")
+
+
 def _save_transcript(messages):
     """Sichert den Verlauf (--resume) nach jedem Schritt — so bleibt auch ein
     hart abgebrochener Lauf fortsetzbar."""
+    if not RESUME and not SITZUNG:
+        return
+    klar = [{k: v for k, v in m.items() if k != "_bilder"} for m in messages]
+    if SITZUNG:
+        SITZUNG.sichere(klar)         # damit mc_web.py das Gespraech fortsetzen kann
     if not RESUME:
         return
     try:
         with _project_open(MC_VERLAUF, "w", encoding="utf-8") as f:
-            json.dump([{k: v for k, v in m.items() if k != "_bilder"} for m in messages],
-                      f, ensure_ascii=False)
+            json.dump(klar, f, ensure_ascii=False)
     except OSError:
         pass
 
 
-def _load_transcript():
-    """Laedt einen gesicherten Verlauf — OHNE System-Message: die wird immer
+def _load_transcript(alte=None):
+    """Laedt einen gesicherten Verlauf (oder prueft den uebergebenen) — OHNE System-Message: die wird immer
     frisch gebaut, damit Prompt-Aenderungen und der aktuelle Projektstand
     gelten."""
     try:
-        with _project_open(MC_VERLAUF, "r", encoding="utf-8") as f:
-            alte = json.load(f)
+        if alte is None:
+            with _project_open(MC_VERLAUF, "r", encoding="utf-8") as f:
+                alte = json.load(f)
         result = []
         for msg in alte:
             if not isinstance(msg, dict) or msg.get("role") not in ("user", "assistant", "tool"):
@@ -6793,7 +6802,7 @@ def _run_task(messages, model):
             step_limit += 1
             action, raw = pending_actions.pop(0)
             war_unvollstaendig = False
-            print(f"\n{C.BLUE}── Schritt {step} (weitere Aktion aus "
+            print(f"\n{C.BLUE}── Schritt {step} · {_jetzt()} (weitere Aktion aus "
                   f"derselben Antwort, noch {len(pending_actions)} danach) "
                   f"─────────────────────────────{C.RESET}")
         else:
@@ -6859,7 +6868,7 @@ def _run_task(messages, model):
                 # (kostet fast nichts, kann nicht halluzinieren).
                 messages[-1]["content"] += _ledger_block()
             _save_transcript(messages)    # --resume: Stand nach jedem Schritt sichern
-            print(f"\n{C.BLUE}── Schritt {step} ─────────────────────────────{C.RESET}")
+            print(f"\n{C.BLUE}── Schritt {step} · {_jetzt()} ─────────────────────────────{C.RESET}")
             # Kontextgroesse JEDES Schritts sichtbar machen (nicht nur bei
             # Diagnosemeldungen) -- damit sich Verlauf und Kostentreiber einer
             # ganzen Sitzung im mc_run.log nachvollziehen lassen, ohne raten zu
@@ -7906,6 +7915,10 @@ def main():
         if alte:
             messages.extend(alte)
             info(f"Verlauf fortgesetzt: {len(alte)} Nachrichten aus {MC_VERLAUF}.")
+    elif SITZUNG and SITZUNG.weiter:
+        alte = _load_transcript(SITZUNG.gespraech())
+        messages.extend(alte)
+        info(f"Gespraech fortgesetzt: {len(alte)} Nachrichten.")
 
     def after_run(summary=""):
         """Am Ende einer Aufgabe: noch ungueltige Dateien melden, dann je nach
@@ -8145,6 +8158,7 @@ def main():
             else:
                 if reply.strip():
                     messages.append({"role": "assistant", "content": reply})
+                    _save_transcript(messages)
                 else:
                     print(f"{C.YELLOW}(keine Antwort — evtl. Kontextfenster "
                           f"ueberschritten){C.RESET}")

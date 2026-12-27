@@ -64,7 +64,7 @@ function zeigeListe() {
     for (const s of teil) {
       const k = neu('button', 'eintrag'), [text, klasse] = standText(s), fuss = neu('span');
       k.dataset.id = s.id; k.setAttribute('aria-current', String(s.id === offen));
-      fuss.append(neu('em', '', `${s.projekt}, ${wann(s.start)}`), neu('em', klasse, text));
+      fuss.append(neu('em', '', `${s.projekt}, ${wann(s.zuletzt || s.start)}`), neu('em', klasse, text));
       k.append(neu('b', '', s.titel || 'Noch kein Auftrag'), fuss);
       k.onclick = () => { location.hash = s.id; };
       liste.append(k);
@@ -143,7 +143,7 @@ function zeigeStand() {
   $('pause').hidden = !s.lebt || st.stand === 'wartet' || s.art === 'app'; $('stopp').hidden = !s.lebt;
   $('pause').textContent = st.stand === 'pause' ? 'Weiter' : 'Pause';
   $('stopp').textContent = st.typ === 'auftrag' && st.stand === 'wartet' ? 'Beenden' : 'Stopp';
-  $('eingabe').hidden = !s.lebt || s.art === 'app';
+  $('loeschen').hidden = s.lebt; $('eingabe').hidden = s.art === 'app' || !(s.lebt || s.weiter);
   // Bauen und Starten schliessen sich aus: waehrend mc arbeitet, gehoeren ihm die Ports.
   const ruht = !s.lebt || (st.stand === 'wartet' && st.typ === 'auftrag'), sicht = `${s.id}${st.stand}${st.typ || ''}${st.app ? 1 : 0}${s.lebt}`;
   if (sicht !== appSicht) { appSicht = sicht; $('app-start').hidden = $('oeffnen').hidden = true; if (ruht || s.art === 'app') ladeApp(); }
@@ -155,7 +155,7 @@ function zeigeStand() {
     document.querySelector('.frage-knoepfe').hidden = !knoepfe;
     $('ja').textContent = frage.typ === 'plan' ? 'So umsetzen' : 'Erlauben';
   }
-  $('text').placeholder = !frage ? 'Hinweis für mc' : frage.typ === 'auftrag' ? 'Nächster Auftrag'
+  $('text').placeholder = !s.lebt ? 'Hier weitermachen: nächster Auftrag' : !frage ? 'Zusatz zum laufenden Auftrag' : frage.typ === 'auftrag' ? 'Nächster Auftrag'
     : frage.typ === 'frage' ? 'Deine Antwort' : 'Lieber anders: …';
   if (unten) $('verlauf').scrollTop = $('verlauf').scrollHeight;   // die Frage nimmt dem Verlauf Platz weg
 }
@@ -249,6 +249,23 @@ $('nein').onclick = () => antworte('nein');
 $('pause').onclick = async () => { const w = lauf.stand.stand === 'pause'; if (await sende(w ? 'weiter' : 'pause') && !w) melde('mc hält nach dem laufenden Schritt an.'); };
 $('stopp').onclick = () => { if (lauf.art === 'app' || $('stopp').textContent === 'Beenden') sende('stopp'); else $('stopp-dialog').showModal(); };
 $('stopp-dialog').onclose = () => { if ($('stopp-dialog').returnValue === 'ja') sende('stopp'); $('stopp-dialog').returnValue = ''; };
+$('loeschen').onclick = () => $('loesch-dialog').showModal();
+$('loesch-dialog').onclose = async () => {
+  const ja = $('loesch-dialog').returnValue === 'ja'; $('loesch-dialog').returnValue = '';
+  if (!ja) return;
+  try { await hole(`/api/s/${offen}/loeschen`, {}); location.hash = ''; await ladeListe(); melde('Sitzung gelöscht.'); } catch (f) { melde(f.message); }
+};
+async function macheWeiter(text) {
+  const id = offen;
+  try { await hole(`/api/s/${id}/weiter`, { text }); } catch (f) { melde(f.message); return false; }
+  if (id === offen) { antwortet = ''; appSicht = ''; folge(id, -1); }
+  ladeListe(); return true;
+}
+async function sendeZusatz(text) {
+  const ok = await sende('hinweis', text);
+  if (ok) melde(lauf.stand.stand === 'pause' ? 'mc liest das, sobald es weitergeht.' : 'mc liest das vor dem nächsten Schritt.');
+  return ok;
+}
 function wachse() { const t = $('text'); t.style.height = 'auto'; t.style.height = t.scrollHeight + 2 + 'px'; }
 $('text').oninput = wachse;
 $('text').onkeydown = e => { if (e.key === 'Enter' && !e.shiftKey && !e.isComposing && matchMedia('(pointer: fine)').matches) { e.preventDefault(); $('eingabe').requestSubmit(); } };
@@ -257,7 +274,7 @@ $('eingabe').onsubmit = async e => {
   const text = [$('text').value.trim() || 'Ich habe Dateien hochgeladen.', ...(anhaenge.length ? [dateiText(anhaenge)] : [])].join('\n\n');
   $('senden').disabled = true;
   const wartet = lauf.stand.stand === 'wartet' && lauf.stand.frage !== antwortet;
-  if (wartet ? await antworte(text) : await sende('hinweis', text)) { $('text').value = ''; wachse(); leereAnhaenge(); }
+  if (!lauf.lebt ? await macheWeiter(text) : wartet ? await antworte(text) : await sendeZusatz(text)) { $('text').value = ''; wachse(); leereAnhaenge(); }
   $('senden').disabled = false;
 };
 

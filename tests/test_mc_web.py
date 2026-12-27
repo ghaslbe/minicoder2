@@ -93,10 +93,15 @@ def test_aufraeumen_laesst_fremdes_und_lebendes_stehen(heim, monkeypatch):
     os.mkdir(fremd)
     for s in alt[1:]:
         s.ende()
+        meta = os.path.join(s.pfad, "meta.json")
+        mc_sitzung.schreibe_json(meta, {**mc_sitzung.lies_json(meta), "fern": False})
+    eigen = mc_sitzung.Sitzung("/p", "m", False, fern="20190101-000000-aaaaaa")
+    eigen.ende()
     neu = mc_sitzung.Sitzung("/p", "m", False)
     assert os.path.isdir(alt[0].pfad), "laufende Sitzung geloescht"
     assert not os.path.isdir(alt[1].pfad) and not os.path.isdir(alt[2].pfad)
     assert os.path.isdir(alt[3].pfad) and os.path.isdir(fremd)
+    assert os.path.isdir(eigen.pfad), "Gespraech aus der Oberflaeche von selbst geloescht"
     neu.ende()
     alt[0].ende()
 
@@ -451,3 +456,56 @@ def test_ueberall_im_netz_und_gemerkter_start(heim):
     vorher = mc_sitzung.lies_json(mc_web.einstellungen_pfad())
     mc_web.setze_passwort("ein neues Passwort")
     assert mc_sitzung.lies_json(mc_web.einstellungen_pfad())["start"] == vorher["start"], "Passwortwechsel vergisst den Start"
+
+
+# ------------------------------ Weitermachen und loeschen ------------------------------
+
+def test_sitzung_fortsetzen_behaelt_alles_und_vergisst_den_alten_stopp(heim, tmp_path):
+    s = mc_sitzung.Sitzung("/p", "alt", True, fern="20260101-000000-abcdef")
+    s.titel("Erster Auftrag")
+    s.sichere([{"role": "user", "content": "hallo"}])
+    (tmp_path / "b.png").write_bytes(b"x")
+    s.bild(str(tmp_path / "b.png"))
+    with pytest.raises(OSError):
+        mc_sitzung.Sitzung("/p", "m", True, fern=s.id, weiter=True)
+    s.ende()
+    mc_sitzung.sende(s.pfad, "stopp")
+    n = mc_sitzung.Sitzung("/p", "neu", True, fern=s.id, weiter=True, auftrag="weiter so")
+    time.sleep(0.4)
+    assert n.pfad == s.pfad and not n.gestoppt() and n.eingabe("", "auftrag") == "weiter so"
+    n.titel("Zweiter Auftrag")
+    n.bild(str(tmp_path / "b.png"))
+    n.ende()
+    meta = mc_sitzung.lies_json(os.path.join(n.pfad, "meta.json"))
+    assert meta["titel"] == "Erster Auftrag" and meta["modell"] == "neu" and meta["fortgesetzt"] >= meta["start"]
+    assert n.gespraech() == [{"role": "user", "content": "hallo"}] and sorted(os.listdir(os.path.join(n.pfad, "bilder"))) == ["1.png", "2.png"]
+    texte = [e.get("text") for e in mc_web.verlauf(n.pfad, 0)[0] if e["art"] == "auftrag"]
+    assert texte == ["Erster Auftrag", "Zweiter Auftrag"]
+    with pytest.raises(OSError):
+        mc_sitzung.Sitzung("/p", "m", True, fern="20260101-000000-ffffff", weiter=True)
+
+
+def test_weitermachen_und_loeschen_ueber_die_oberflaeche(web, heim, monkeypatch):
+    ort = heim / "projekte" / "alpha"
+    (ort / "behalten.txt").write_text("x")
+    s = mc_sitzung.Sitzung(str(ort), "m", True, fern=mc_sitzung.neue_id())
+    weg = f"/api/s/{s.id}/"
+    assert web(weg + "loeschen", {})[0] == 401 and web(weg + "weiter", {"text": "x"})[0] == 401
+    keks = anmelden(web)
+    assert web(weg + "loeschen", {}, keks=keks)[0] == 409, "laufende Sitzung geloescht"
+    s.ende()
+    assert not web(weg + "verlauf", keks=keks)[1]["sitzung"]["weiter"], "ohne Gespraech nichts zum Fortsetzen"
+    s.sichere([{"role": "user", "content": "a"}])
+    assert web(weg + "verlauf", keks=keks)[1]["sitzung"]["weiter"]
+    gestartet = []
+    monkeypatch.setattr(mc_web, "starte_lauf", lambda *a, **k: gestartet.append((a, k)) or s.id)
+    assert web(weg + "weiter", {"text": " "}, keks=keks)[0] == 400
+    assert web(weg + "weiter", {"text": "los"}, keks=keks)[1] == {"id": s.id}
+    assert gestartet == [((os.path.realpath(ort), "los", True), {"weiter": s.id})]
+    fremd = mc_sitzung.Sitzung("/etc", "m", True)
+    fremd.sichere([])
+    fremd.ende()
+    assert web(f"/api/s/{fremd.id}/weiter", {"text": "los"}, keks=keks)[0] == 409
+    assert web(weg + "loeschen", {}, keks=keks)[0] == 200
+    assert not os.path.exists(s.pfad) and (ort / "behalten.txt").exists() and os.path.isdir(fremd.pfad)
+    assert web(weg + "verlauf", keks=keks)[0] == 404

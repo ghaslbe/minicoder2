@@ -9,6 +9,7 @@ eigenen Benutzer lesbar):
   verlauf.jsonl    alles, was im Terminal steht, dazu Fragen, Antworten, Bilder
   eingang/*.json   Nachrichten an den Lauf (Hinweis, Antwort, Pause, Stopp)
   bilder/*.png     Bildschirmfotos aus browser_check
+  gespraech.json   das Gespraech mit dem Modell, zum spaeteren Weitermachen
 
 Der Ordner ist die einzige Verbindung zu mc_web.py: faellt die Oberflaeche aus,
 laeuft mc.py unbeeindruckt weiter. Kommandos des Modells koennen hier nicht
@@ -30,7 +31,7 @@ except ImportError:      # Windows: Mitlesen geht nicht, mc.py laeuft normal
     fcntl = None
 
 ANSI = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]|\x01|\x02")
-BEHALTEN = 60                      # so viele beendete Laeufe bleiben erhalten
+BEHALTEN = 60                      # so viele beendete Laeufe aus dem Terminal bleiben erhalten
 MAX_VERLAUF = 30_000_000           # Zeichen; danach wird nicht weiter mitgeschrieben
 ID_MUSTER = re.compile(r"^\d{8}-\d{6}-[0-9a-f]{6}$")
 
@@ -86,13 +87,22 @@ class _Antwort(Exception):
 
 
 class Sitzung:
-    def __init__(self, projekt, modell, auto, fern="", auftrag="", app=False):
+    def __init__(self, projekt, modell, auto, fern="", auftrag="", app=False, weiter=False):
+        """weiter=True setzt die beendete Sitzung mit der ID 'fern' fort."""
         os.makedirs(ordner(), mode=0o700, exist_ok=True)
         self.id = fern if ID_MUSTER.match(fern) else neue_id()
         self.pfad = os.path.join(ordner(), self.id)
-        os.mkdir(self.pfad, 0o700)
-        for unter in ("eingang", "bilder"):
-            os.mkdir(os.path.join(self.pfad, unter), 0o700)
+        self.weiter = weiter
+        alt = {}
+        if weiter:
+            self._sperre = self._uebernimm()
+            alt = lies_json(os.path.join(self.pfad, "meta.json"))
+        else:
+            os.mkdir(self.pfad, 0o700)
+            for unter in ("eingang", "bilder"):
+                os.mkdir(os.path.join(self.pfad, unter), 0o700)
+            self._sperre = open(os.path.join(self.pfad, "lebt"), "w")
+            fcntl.flock(self._sperre, fcntl.LOCK_EX)
         self.fern = fern = bool(fern)    # aus der Oberflaeche gestartet: kein Terminal da
         self._schloss = threading.RLock()
         self._puffer = ""
@@ -105,16 +115,16 @@ class Sitzung:
         self._stopp = False
         self._stopp_neu = False
         self._ende = False
-        self._bilder = 0
+        self._bilder = max([int(n[:-4]) for n in os.listdir(os.path.join(self.pfad, "bilder")) if n[:-4].isdigit()], default=0)
         self._stand = "laeuft"
-        self._sperre = open(os.path.join(self.pfad, "lebt"), "w")
-        fcntl.flock(self._sperre, fcntl.LOCK_EX)
         self._datei = open(os.open(os.path.join(self.pfad, "verlauf.jsonl"),
                                    os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600), "a", encoding="utf-8")
         schreibe_json(os.path.join(self.pfad, "meta.json"), {
-            "id": self.id, "projekt": projekt, "modell": modell, "auto": bool(auto),
-            "start": time.time(), "fern": fern, "pid": os.getpid(),
+            **alt, **({"fortgesetzt": time.time()} if weiter else {"start": time.time()}), "id": self.id, "projekt": projekt, "modell": modell, "auto": bool(auto),
+            "fern": fern, "pid": os.getpid(),
             **({"art": "app", "titel": "App: " + os.path.basename(projekt)} if app else {})})
+        if weiter:
+            self.ereignis("info", text="Fortgesetzt am " + time.strftime("%d.%m.%Y um %H:%M"))
         self._setze("laeuft")
         try:
             signal.signal(signal.SIGUSR1, self._signal)
@@ -124,6 +134,36 @@ class Sitzung:
         self._faden = threading.Thread(target=self._wache, daemon=True)
         self._faden.start()
         _aufraeumen(self.id)
+
+    def _uebernimm(self):
+        """Die Sperre einer beendeten Sitzung. Leser halten sie nur kurz; bleibt
+        sie belegt, laeuft die Sitzung schon."""
+        if os.path.islink(self.pfad) or not os.path.isdir(self.pfad):
+            raise FileNotFoundError(self.pfad)
+        sperre = open(os.path.join(self.pfad, "lebt"), "a")
+        for versuch in range(40):
+            try:
+                fcntl.flock(sperre, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except OSError:
+                if versuch == 39:
+                    sperre.close()
+                    raise
+                time.sleep(0.05)
+        for name in os.listdir(os.path.join(self.pfad, "eingang")):
+            os.unlink(os.path.join(self.pfad, "eingang", name))      # z.B. ein alter Stopp
+        return sperre
+
+    # ---- Gespraech, zum spaeteren Weitermachen ----
+    def sichere(self, nachrichten):
+        try:
+            schreibe_json(os.path.join(self.pfad, "gespraech.json"), {"nachrichten": nachrichten})
+        except (OSError, TypeError, ValueError):
+            pass
+
+    def gespraech(self):
+        alt = lies_json(os.path.join(self.pfad, "gespraech.json")).get("nachrichten")
+        return alt if isinstance(alt, list) else []
 
     # ---- Mitschreiben ----
     def text(self, daten):
@@ -322,12 +362,25 @@ class Mitschrift:
         return getattr(self._strom, name)
 
 
+def loesche(pfad):
+    """Entfernt eine beendete Sitzung mit allem, was sie mitgeschrieben hat. Das
+    Projekt bleibt unberuehrt."""
+    if os.path.islink(pfad) or not ID_MUSTER.match(os.path.basename(pfad)) or lebt(pfad):
+        raise ValueError("Diese Sitzung laeuft noch.")
+    weg = os.path.join(os.path.dirname(pfad), ".weg-" + os.path.basename(pfad))
+    os.rename(pfad, weg)           # sofort aus der Liste, nie halb geloescht sichtbar
+    shutil.rmtree(weg)
+
+
 def _aufraeumen(eigene):
-    """Entfernt die aeltesten beendeten Laeufe; nur Ordner mit unserem Namensmuster."""
+    """Entfernt die aeltesten beendeten Laeufe; nur Ordner mit unserem Namensmuster.
+    Gespraeche aus der Oberflaeche bleiben, bis der Nutzer sie selbst loescht."""
     try:
         alle = sorted(n for n in os.listdir(ordner()) if ID_MUSTER.match(n) and n != eigene)
     except OSError:
         return
+    metas = {n: lies_json(os.path.join(ordner(), n, "meta.json")) for n in alle}
+    alle = [n for n in alle if not metas[n].get("fern") or metas[n].get("art") == "app"]
     for name in alle[:-BEHALTEN]:
         pfad = os.path.join(ordner(), name)
         if not os.path.islink(pfad) and not lebt(pfad):
@@ -340,6 +393,7 @@ def starte(projekt, modell, auto, app=False):
         return None
     try:
         return Sitzung(projekt, modell, auto, fern=os.environ.pop("MC_FERN", ""),
-                       auftrag=os.environ.pop("MC_FERN_AUFTRAG", ""), app=app)
+                       auftrag=os.environ.pop("MC_FERN_AUFTRAG", ""), app=app,
+                       weiter=bool(os.environ.pop("MC_FERN_WEITER", "")))
     except OSError:
         return None

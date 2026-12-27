@@ -48,6 +48,7 @@
           <button id="app-start" hidden>App starten</button>
           <button id="pause">Pause</button>
           <button id="stopp" class="gefahr">Stopp</button>
+          <button id="loeschen" class="gefahr" hidden>Löschen</button>
         </div>
       </header>
       <div class="reiter" role="tablist">
@@ -114,6 +115,13 @@
     <h2>Lauf stoppen?</h2>
     <p>mc bricht sofort ab. Bereits geschriebene Dateien bleiben, wie sie sind.</p>
     <div class="dialog-knoepfe"><button value="nein">Weiterlaufen lassen</button><button value="ja" class="gefahr">Stoppen</button></div>
+  </form>
+</dialog>
+<dialog id="loesch-dialog">
+  <form method="dialog">
+    <h2>Sitzung löschen?</h2>
+    <p>Verlauf, Bilder und Gespräch dieser Sitzung sind danach weg. Die Dateien im Projekt bleiben.</p>
+    <div class="dialog-knoepfe"><button value="nein">Behalten</button><button value="ja" class="gefahr">Löschen</button></div>
   </form>
 </dialog>
 <input type="file" id="dateiwahl" multiple hidden>
