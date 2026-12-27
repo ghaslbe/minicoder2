@@ -36,3 +36,60 @@ def test_net_einstellung_wird_durchgereicht(monkeypatch, tmp_path):
     po._run_mc("a", args)
     assert not {"--net", "--no-net"} & set(cmds[0])
     assert "--no-net" in cmds[1] and "--net" in cmds[2]
+
+
+def _plan(*bloecke):
+    return '```decision\n{"type": "plan"}\n```\n```summary\nKurz\n```\n' + "\n".join(bloecke)
+
+
+def _refine(monkeypatch, antwort):
+    monkeypatch.setattr(po, "_call_llm", lambda *a, **k: antwort)
+    return po.refine("wunsch", "", [], "http://x", "m", "")[0]
+
+
+def test_fehlender_zaun_verschluckt_keinen_schritt(monkeypatch):
+    d = _refine(monkeypatch, _plan("```step-1\nEins", "```step-2\nZwei\n```", "```step-3\nDrei\n```"))
+    assert [(s["num"], s["instruction"]) for s in d["steps"]] == [(1, "Eins"), (2, "Zwei"), (3, "Drei")]
+
+
+def test_codebeispiel_im_schritt_schneidet_nichts_ab(monkeypatch):
+    d = _refine(monkeypatch, _plan("```step-1\nVorher\n```bash\nls\n```\nNachher\n```", "```step-2\nZwei\n```\nViel Erfolg!"))
+    eins, zwei = (s["instruction"] for s in d["steps"])
+    assert "ls" in eins and eins.endswith("Nachher") and zwei.startswith("Zwei") and "```" not in zwei
+
+
+def test_lueckenhafter_oder_abgeschnittener_plan_wird_neu_angefordert(monkeypatch):
+    for bloecke in (("```step-1\nEins\n```", "```step-3\nDrei\n```"), ("```step-1\nEins\n```", "```step-2\nZwei, mitten im")):
+        d = _refine(monkeypatch, _plan(*bloecke))
+        assert d["type"] == "error" and d["retryable"], bloecke
+
+
+def _kette(monkeypatch, tmp_path, ergebnisse, **extra):
+    """ergebnisse: je mc-Lauf (returncode, abgehakt?)."""
+    laeufe = []
+
+    def lauf(instruction, args, extra_mc_flags=()):
+        rc, fertig = ergebnisse[len(laeufe)]
+        laeufe.append(instruction)
+        if fertig:
+            po.mark_step_done(str(tmp_path), int(instruction.split("SCHRITT ")[1].split()[0]))
+        return rc
+    monkeypatch.setattr(po, "_run_mc", lauf)
+    schritte = [{"num": 1, "instruction": "Backend"}, {"num": 2, "instruction": "Oberflaeche"}]
+    ok = po.run_plan_chained(schritte, SimpleNamespace(dir=str(tmp_path), no_run=False, yes_all_steps=True, **extra))
+    return ok, laeufe
+
+
+def test_abgebrochener_schritt_bekommt_zweiten_lauf(monkeypatch, tmp_path):
+    ok, laeufe = _kette(monkeypatch, tmp_path, [(1, False), (0, True), (0, True)])
+    assert ok and len(laeufe) == 3 and "abgebrochen" in laeufe[1] and "Backend" in laeufe[1] and "Oberflaeche" in laeufe[2]
+
+
+def test_kette_baut_nicht_auf_abgebrochenem_schritt_weiter(monkeypatch, tmp_path):
+    ok, laeufe = _kette(monkeypatch, tmp_path, [(1, False), (1, False)])
+    assert not ok and len(laeufe) == 2 and not any("Oberflaeche" in x for x in laeufe)
+
+
+def test_nur_vergessener_haken_haelt_die_kette_nicht_auf(monkeypatch, tmp_path):
+    ok, laeufe = _kette(monkeypatch, tmp_path, [(0, False), (0, True)])
+    assert ok and len(laeufe) == 2

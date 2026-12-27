@@ -502,7 +502,7 @@ lästig), stehen die Einstellungen einmal in `~/.mc.json` — danach reicht
 Unterstützte Schlüssel: `base_url`, `model`, `api_key`, `headers` (Objekt oder
 String), `proxy`, `ca_bundle`, `check`, `fence`, `verbose`, `max_steps`,
 `keep_context`, `tool_mode`, `context_length`, `frequency_penalty`,
-`max_tokens_per_call`, `max_tokens_growth`, `finish_grace_steps`, `browser`, `net`, `sandbox`. Ein anderer Ort geht per `MC_CONFIG=<pfad>`. **Rangfolge
+`max_tokens_per_call`, `max_tokens_growth`, `finish_grace_steps`, `max_steps_growth`, `browser`, `net`, `sandbox`. Ein anderer Ort geht per `MC_CONFIG=<pfad>`. **Rangfolge
 überall: CLI-Flag > Env-Variable > Konfig-Datei > eingebauter Default.**
 
 ### Umgebungsvariablen
@@ -518,6 +518,7 @@ String), `proxy`, `ca_bundle`, `check`, `fence`, `verbose`, `max_steps`,
 | `MC_CA_BUNDLE`  | *(leer)*                    | Pfad zu eigenem CA-Zertifikat          |
 | `MC_VERBOSE`    | *(leer)*                    | `1` = passive Statuszeilen einschalten |
 | `MC_MAX_STEPS`  | `40`                        | Max. Antworten des Modells pro Aufgabe (mehrere Aktionen in einer Antwort zählen einmal) |
+| `MC_MAX_STEPS_GROWTH` | `2` | Wird das Limit knapp und das Modell schreibt noch neue Änderungen, wächst es um je die Hälfte, höchstens bis zu diesem Faktor; `1` = nie |
 | `MC_FINISH_GRACE_STEPS` | `3`                 | Zugabe aufs Schrittlimit je Abschluss-Nachfrage (Check, Plan, Notizen, Diff-Review); `0` = keine |
 | `MC_BROWSER` | automatisch gefunden      | Pfad zum Browser für `browser_check`; `0` = Browser-Check aus |
 | `MC_NET` | `1`                        | Internet für Kommandos des Modells; `0` (oder `--no-net`) = nur lokale Adressen |
@@ -1394,7 +1395,10 @@ manuellen `git init` vorher.
   verlängert das Limit um `MC_FINISH_GRACE_STEPS` Schritte (Default 3). Es gibt
   höchstens sechs davon je Aufgabe (Browser bis zu zweimal), die Zugabe ist also
   auf 18 Schritte begrenzt. Gezählt werden Antworten des Modells: Mehrere Aktionen
-  in einer Antwort sind ein Schritt.
+  in einer Antwort sind ein Schritt. Schreibt das Modell kurz vor dem Limit noch
+  neue Änderungen, wächst es bis höchstens auf das Doppelte
+  (`MC_MAX_STEPS_GROWTH`); reines Lesen, Prüfen oder dieselbe Änderung noch
+  einmal verlängert nichts.
 - **120 s** Timeout pro Shell-Kommando (bis **300 s** einstellbar über
   `"timeout"` in der `run`-Aktion); Dauerläufer gehören mit
   `"background":true` gestartet, damit sie den Agenten nicht blockieren.

@@ -31,7 +31,8 @@ Env-Variablen:
 Konfig-Datei (fuer den Alltag): ~/.mc.json bzw. MC_CONFIG=<pfad> — Schluessel
 base_url, model, api_key, headers, proxy, ca_bundle, check, analyse, fence,
 verbose, max_steps, keep_context, tool_mode, context_length, frequency_penalty,
-max_tokens_per_call, max_tokens_growth, finish_grace_steps, net, sandbox.
+max_tokens_per_call, max_tokens_growth, finish_grace_steps, max_steps_growth, net,
+sandbox.
 Rangfolge: CLI-Flag > Env > Konfig > Default.
 """
 
@@ -132,6 +133,12 @@ MAX_STEPS = int(_setting("MC_MAX_STEPS", "max_steps", 40))  # Sicherheitslimit p
 # Jede dieser Nachfragen verlaengert das Limit deshalb um so viele Schritte.
 # Es gibt hoechstens vier davon je Aufgabe, die Verlaengerung ist also
 # begrenzt; der Schleifenschutz bleibt. 0 = altes Verhalten.
+# Das Schrittlimit soll Schleifen fangen, nicht grosse Aufgaben abschneiden.
+# Wird es knapp und das Modell hat gerade noch NEUE Aenderungen geschrieben,
+# waechst es um je die Haelfte, hoechstens bis zum Faktor hier (1 = nie).
+# Real beobachtet: 80 sinnvolle Schritte, Abbruch direkt vor dem Browser-Check.
+MAX_STEPS_GROWTH = max(1.0, float(_setting("MC_MAX_STEPS_GROWTH", "max_steps_growth", 2)))
+PROGRESS_WINDOW = 10        # so viele letzte Aktionen zaehlen als "gerade eben"
 FINISH_GRACE_STEPS = max(0, int(_setting("MC_FINISH_GRACE_STEPS", "finish_grace_steps", 3)))
 PROJECT_ROOT = None  # Fixed once in main, after --dir; never controlled by the model.
 MAX_OUTPUT_CHARS = 8000  # Trunkierung von Tool-Ausgaben an das Modell
@@ -1015,8 +1022,9 @@ def _chat_once(messages, model, tools=None):
                                     slot[key] = value
                         if calls and spin.active:
                             spin.label = "Modell erstellt Tool-Aufruf"
-                        if sum(len(c["function"]["arguments"]) for c in calls.values()) > MAX_REPLY_CHARS:
-                            raise NetRetryError("Tool-Antwort zu gross; keine Aktion ausgefuehrt")
+                        if sum(len(c["function"]["arguments"]) for c in calls.values()) > _max_tool_chars():
+                            diagnostic_status = "tool_reply_too_large"
+                            raise ToolReplyTooLarge()
                     # Feldname variiert je Endpoint -- "reasoning_content" ist
                     # verbreitet (z.B. vMLX/gemma4), manche liefern stattdessen
                     # nur "reasoning" (real beobachtet: Hetzner AI Inference
@@ -1179,6 +1187,19 @@ class NetRetryError(Exception):
     einzelner Read-Timeout beim allerersten Request hat sonst den kompletten
     Lauf beendet, obwohl der Endpoint Sekunden spaeter wieder da war
     (LM Studio laedt z.B. gerade ein Modell)."""
+
+
+class ToolReplyTooLarge(Exception):
+    """Ein Tool-Aufruf wurde groesser als erlaubt und deshalb abgebrochen. Kein
+    Netzwerkfehler: dieselbe Anfrage zu wiederholen ergaebe dasselbe (real
+    beobachtet: dreimal wiederholt, dann endete der ganze Lauf) -- das Modell
+    muss um kleinere Aufrufe gebeten werden."""
+
+
+def _max_tool_chars():
+    """Erlaubte Groesse der Tool-Argumente: waechst mit dem Antwort-Limit mit,
+    sonst widersprechen sich beide (16000 Token sind mehr als 40000 Zeichen)."""
+    return max(MAX_REPLY_CHARS, _max_tokens() * 5)
 
 
 def _chat_once_retry(messages, model, attempts=3, tools=None):
@@ -4069,6 +4090,33 @@ def _ohne_heredoc_text(command):
     return _HEREDOC_RE.sub(lambda m: m.group("kopf"), command) if _sandbox_ok() else command
 
 
+def _eigenes_kill_vereinfachen(command):
+    """'server & echo $! > pid; ...; kill $(cat pid)' beendet nur, was dasselbe
+    Kommando gestartet hat: fuer die Pruefung wie 'kill $!' behandeln (real
+    beobachtet: als fremder Prozess abgelehnt)."""
+    dateien = set(re.findall(r"\$!\s*>\s*[\"']?([^\s\"';&|]+)", command))
+    namen = set(re.findall(r"\b(\w+)=[\"']?\$!", command))
+
+    def ersatz(m):
+        ziel = (m.group("datei") or "").strip("\"' ")
+        return m.group("kopf") + "$!" if ziel in dateien or m.group("name") in namen else m.group(0)
+    return re.sub(r"(?P<kopf>\bkill\s+(?:-\w+\s+)?)\"?\$(?:\(\s*cat\s+(?P<datei>[^)]+)\)|"
+                  r"\{?(?P<name>\w+)\}?)\"?", ersatz, command)
+
+
+def _pid_weg(pid):
+    """True, wenn es den Prozess nicht (mehr) gibt -- kill ist dann wirkungslos."""
+    if sys.platform == "win32" or not pid.isdigit() or int(pid) <= 1:
+        return False
+    try:
+        os.kill(int(pid), 0)
+    except ProcessLookupError:
+        return True
+    except OSError:
+        pass
+    return False
+
+
 def _shell_guard(command):
     """Best-effort checks for visible hazards, NOT a shell security boundary."""
     if not isinstance(command, str) or not command.strip():
@@ -4077,7 +4125,8 @@ def _shell_guard(command):
         # Ein Zeilenumbruch beginnt ein neues Kommando wie ';' (real beobachtet:
         # '.venv/bin/python' am Anfang der zweiten Zeile galt als Argument der
         # ersten und wurde als Pfad ausserhalb des Projekts abgelehnt).
-        lexer = shlex.shlex(_ShellText(_ohne_heredoc_text(command).replace("\\\n", " ")), posix=True,
+        lexer = shlex.shlex(_ShellText(_eigenes_kill_vereinfachen(
+            _ohne_heredoc_text(command)).replace("\\\n", " ")), posix=True,
                             punctuation_chars="();<>|&\n")
         lexer.whitespace = " \t\r"
         lexer.whitespace_split = True
@@ -4126,8 +4175,13 @@ def _shell_guard(command):
             if targets and targets[0].startswith("-"):
                 targets = targets[1:]
             own = _own_pids()
-            if not targets or any(t.lstrip("-") not in own for t in targets):
-                return "ABGELEHNT: kill darf nur von mc gestartete Hintergrundprozesse beenden"
+            hat_eigene = "&" in tokens[:i]          # $! und %1: in diesem Kommando gestartet
+            if not targets or any(
+                    t.lstrip("-") not in own and not _pid_weg(t)
+                    and not (hat_eigene and re.fullmatch(r"\$!|%\d*", t)) for t in targets):
+                laufend = ", ".join(sorted(own, key=int)) or "keine"
+                return ("ABGELEHNT: kill darf nur von mc gestartete Hintergrundprozesse beenden "
+                        f"(deine laufenden: {laufend})")
         if token in ("--global", "--system", "--user", "--break-system-packages"):
             return "ABGELEHNT: globale Installation/Konfiguration; nutze eine projektlokale Umgebung"
         if token == "-g" and any(os.path.basename(t) in ("npm", "pnpm", "yarn") for t in tokens[:i]):
@@ -4143,6 +4197,13 @@ def _shell_guard(command):
             return "ABGELEHNT: '..'-Pfade in Shell-Kommandos; nutze Pfade ab dem Projektverzeichnis"
         if value not in (os.devnull, "/dev/urandom", "/dev/stdout", "/dev/stderr"):
             path_like = value.startswith(("/", "~", ".")) or os.path.lexists(value) or "/" in value
+            # Suchmuster und URL-Pfade sind keine Dateien (real beobachtet:
+            # sed -n '/^async function load/,/^}/p' und '/api/persons'): ohne
+            # vorhandenen obersten Ordner gibt es dort nichts zu lesen.
+            if (sys.platform != "win32" and re.match(r"/[^/]", value)
+                    and not os.path.lexists("/" + value.split("/")[1].rstrip(",;:"))
+                    and not re.search(r"[*?\[{]", value.split("/")[1])):
+                path_like = False
             runtime_executable = (executable and os.path.isabs(value)
                                   and value.startswith(("/usr/", "/bin/", "/sbin/", "/opt/homebrew/"))
                                   and os.path.isfile(value) and os.access(value, os.X_OK))
@@ -4648,7 +4709,19 @@ _BROWSER_JS = r"""(() => {
   document.querySelectorAll('[hidden]').forEach((e) => {
     if (getComputedStyle(e).display !== 'none' && e.getClientRects().length) gezeigt.push(kennung(e));
   });
+  // Inhalt, der sichtbar ueber den Rand seines Behaelters ragt; nur der
+  // innerste Behaelter zaehlt, nicht alle Vorfahren. Real beobachtet: eine
+  // Reiterleiste wuchs mit jeder Funktion, bis der letzte Reiter ueberstand.
+  const ragt = [...document.querySelectorAll('body *')].filter((e) => {
+    if (e.clientWidth < 40 || !e.getClientRects().length) return false;
+    const st = getComputedStyle(e);
+    return st.overflowX === 'visible' && st.display !== 'inline' &&
+      e.scrollWidth > e.clientWidth + 8 && e.closest('svg') === null;
+  });
+  const ueber = ragt.filter((e) => !ragt.some((a) => a !== e && e.contains(a)))
+    .map((e) => kennung(e) + ' (' + (e.scrollWidth - e.clientWidth) + ' px)');
   return JSON.stringify({
+    ragtHeraus: ueber.slice(0, 6),
     title: document.title,
     text: document.body ? document.body.innerText : '',
     hiddenShown: gezeigt.slice(0, 12),
@@ -4752,6 +4825,7 @@ def _browser_probe(browser, url, foto):
         return {"error": "", "title": daten.get("title", ""), "text": daten.get("text", ""),
                 "hidden_shown": daten.get("hiddenShown") or [],
                 "overflow_x": int(daten.get("overflowX") or 0),
+                "ragt_heraus": daten.get("ragtHeraus") or [],
                 "probleme": probleme, "sonstige": sonstige}
     except (OSError, ValueError, KeyError) as e:
         return {"error": f"Browser-Steuerung fehlgeschlagen: {e}"}
@@ -4842,6 +4916,10 @@ def do_browser_check(args):
     if r.get("overflow_x", 0) > 4:
         zeilen.append(f"Hinweis: die Seite ist {r['overflow_x']} px breiter als das Fenster "
                       "(waagerechtes Scrollen bei 1280 px).")
+    if r.get("ragt_heraus"):
+        zeilen.append("Hinweis: Inhalt ragt ueber den Rand seines Behaelters: "
+                      + ", ".join(r["ragt_heraus"]) + ". Pruefe das am Bildschirmfoto-Ausschnitt "
+                      "(1280 px) und lass den Inhalt umbrechen, scrollen oder schrumpfen.")
     sonstige = r.get("sonstige") or []
     if sonstige:
         zeilen.append("Weitere Konsolen-Meldungen: " + " | ".join(t for t, _, _ in sonstige[:4]))
@@ -4977,14 +5055,24 @@ def native_chat_stream(messages, model, tools):
     # Truncated calls are regenerated from the original history, never continued
     # as plain text. Nothing from an incomplete response reaches the dispatcher.
     kleiner = False     # beim naechsten Versuch um einen kleineren Aufruf bitten
-    for attempt in range(3):
+    versuche = 0        # Anhebungen des Antwort-Limits zaehlen nicht mit
+    while versuche < 3:
+        versuche += 1
         request_messages = messages
-        if attempt and kleiner:
+        if kleiner:
             request_messages = messages + [{"role": "user", "content":
-                "Die Tool-Antwort war unvollstaendig oder hatte ungueltige IDs. "
-                "Es wurde NICHTS daraus ausgefuehrt. Sende einen kleineren, "
-                "vollstaendigen Tool-Aufruf mit weniger Inhalt erneut."}]
-        reply, reason = _chat_once_retry(request_messages, model, tools=tools)
+                "Die Tool-Antwort war zu gross, unvollstaendig oder hatte ungueltige "
+                "IDs. Es wurde NICHTS daraus ausgefuehrt. Sende einen kleineren, "
+                "vollstaendigen Tool-Aufruf erneut. Eine grosse Datei entsteht in "
+                "Teilen: erst ein Grundgeruest schreiben (hoechstens etwa 200 Zeilen), "
+                "dann mit edit_file Abschnitt fuer Abschnitt ergaenzen."}]
+        try:
+            reply, reason = _chat_once_retry(request_messages, model, tools=tools)
+        except ToolReplyTooLarge:
+            kleiner = True
+            print(f"\n{C.YELLOW}⚠ Tool-Aufruf groesser als {_max_tool_chars()} Zeichen — "
+                  f"nichts ausgefuehrt, fordere kleinere Schritte an.{C.RESET}")
+            continue
         ids = [c["id"] for c in reply.calls]
         valid = (all(ids) and len(set(ids)) == len(ids)
                  and all(c["type"] == "function" and c["function"]["name"] for c in reply.calls))
@@ -5026,6 +5114,7 @@ def native_chat_stream(messages, model, tools):
             raised = _raise_max_tokens(model)
             if raised:
                 kleiner = False
+                versuche -= 1
                 print(f"\n{C.YELLOW}⚠ Antwort zu lang (finish_reason=length, "
                       f"{LAST_COMPLETION_TOKENS} Completion-Token) — kein "
                       f"Kontext-Engpass, Antwort-Limit fuer diesen Lauf auf "
@@ -6099,6 +6188,9 @@ def _run_task(messages, model):
                            # False, s. _append_obs-Aufrufe ohne pending_ok=True)
     step_limit = MAX_STEPS  # waechst nur durch Abschluss-Nachfragen (FINISH_GRACE_STEPS)
     step = 0
+    verlaengert = 0         # Zugabe wegen erkennbarem Fortschritt
+    fortschritt = []        # je Aktion: hat sie etwas Neues geschrieben?
+    gesehen = set()         # bereits ausgefuehrte Schreib-Aktionen
     gebuendelt = 0          # Folgeaktionen derselben Antwort, zaehlen nicht zum Limit
     while step < step_limit or (pending_actions and pending_ok):
         step += 1
@@ -6145,6 +6237,15 @@ def _run_task(messages, model):
             # user-Nachricht angehaengt statt als eigene Message (zwei user-Rollen
             # hintereinander vertragen manche Chat-Templates nicht).
             remaining = step_limit - step + 1
+            if (remaining <= 5 and any(fortschritt[-PROGRESS_WINDOW:])
+                    and verlaengert < int(MAX_STEPS * (MAX_STEPS_GROWTH - 1))):
+                zugabe = min(max(1, MAX_STEPS // 2),
+                             int(MAX_STEPS * (MAX_STEPS_GROWTH - 1)) - verlaengert)
+                verlaengert += zugabe
+                step_limit += zugabe
+                remaining += zugabe
+                print(f"{C.CYAN}Schrittlimit um {zugabe} verlaengert (es geht noch "
+                      f"erkennbar voran).{C.RESET}")
             if (not budget_warned and remaining <= 5
                     and messages and messages[-1]["role"] in ("user", "tool")):
                 budget_warned = True
@@ -6779,8 +6880,14 @@ def _run_task(messages, model):
 
         # Geschriebene Dateien fuer Rollback merken und (bekannte Typen) validieren.
         valed = ""
+        neu_geschrieben = False
         if ok and name in ("write_file", "write_files", "edit_file"):
             paths = written_paths(name, action)
+            # Dieselbe Aenderung noch einmal (hin und her) ist kein Fortschritt.
+            abdruck = json.dumps(action, sort_keys=True, ensure_ascii=False, default=str)
+            neu_geschrieben = abdruck not in gesehen and any(
+                os.path.normpath(p) != os.path.normpath(MC_NOTES) for p in paths)
+            gesehen.add(abdruck)
             # Reine Notizen-Pflege (MC-NOTIZEN.md nach der Finish-Nachfrage)
             # ist kein Code — sie soll den Check-Modus nicht erneut scharf
             # schalten (sonst: Notiz ergaenzt -> finish wird wieder abgelehnt).
@@ -6796,6 +6903,7 @@ def _run_task(messages, model):
             if valed:
                 print(f"{C.RED}⚠ {valed.splitlines()[0]}{C.RESET}")
 
+        fortschritt.append(neu_geschrieben)
         obs = f"[Ergebnis von {name}]\n{result}"
         if valed:
             obs += "\n" + valed
@@ -6803,8 +6911,9 @@ def _run_task(messages, model):
         pending_ok = True  # ERFOLGREICH -- ggf. wartende Bloecke derselben
                            # Antwort sind jetzt dran (s. Schleifenkopf oben)
 
-    nachfragen = step_limit - MAX_STEPS - gebuendelt
-    zugabe = f" + {nachfragen} fuer Abschluss-Nachfragen" if nachfragen > 0 else ""
+    nachfragen = step_limit - MAX_STEPS - gebuendelt - verlaengert
+    zugabe = f" + {verlaengert} Verlaengerung" if verlaengert else ""
+    zugabe += f" + {nachfragen} fuer Abschluss-Nachfragen" if nachfragen > 0 else ""
     print(f"{C.RED}Schrittlimit ({MAX_STEPS}{zugabe}) erreicht.{C.RESET}")
     _cancel_pending_tools(messages)
     # Erzwungene Uebergabe statt Abbruch mitten in einer Aktion: ein letzter

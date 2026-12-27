@@ -109,6 +109,12 @@ Rules:
 - Prefer a single "spec" for anything reasonably small. Only use "plan" when
   the work genuinely has multiple independent, sequentially-buildable parts
   -- splitting for its own sake creates overhead, not reliability.
+- Do not shrink the wish to its cheapest version. Decide what the user will
+  expect it to do in daily use and put the work in the layer that needs: things
+  that should happen by themselves, survive a restart, be the same on every
+  device or be correct for ALL data belong on the server and in the database,
+  not only in one browser. Never forbid a layer ("no backend changes") that the
+  wish needs; limit scope only to protect things unrelated to it.
 - A "spec" decision is INVALID without the ```acceptance``` block -- always
   include it, even for small tasks (a short list is fine)."""
 
@@ -117,7 +123,26 @@ QUESTION_RE = re.compile(r"```question\s*\n?(.*?)```", re.DOTALL)
 SUMMARY_RE = re.compile(r"```summary\s*\n?(.*?)```", re.DOTALL)
 INSTRUCTION_RE = re.compile(r"```instruction\s*\n?(.*?)```", re.DOTALL)
 ACCEPTANCE_RE = re.compile(r"```acceptance\s*\n?(.*?)```", re.DOTALL)
-STEP_RE = re.compile(r"```step-(\d+)\s*\n?(.*?)```", re.DOTALL)
+STEP_HEAD_RE = re.compile(r"```step-(\d+)[ \t]*\n?")
+
+
+def _parse_steps(reply):
+    """[(nummer, text), ...] und ob der letzte Block geschlossen ist. Ein Block
+    reicht bis zur naechsten step-Ueberschrift, nicht bis zum naechsten ```:
+    fehlte ein schliessender Zaun, verschwand sonst der FOLGENDE Schritt
+    lautlos, und ein Codebeispiel im Schritt schnitt seinen Rest ab (beides
+    real reproduziert)."""
+    koepfe = list(STEP_HEAD_RE.finditer(reply))
+    out, zu = [], True
+    for i, m in enumerate(koepfe):
+        ende = koepfe[i + 1].start() if i + 1 < len(koepfe) else len(reply)
+        text = reply[m.end():ende].strip()
+        zu = len(re.findall(r"```", text)) % 2 == 1     # innere Bloecke paarig + Schluss
+        if zu:
+            vor, _, nach = text.rpartition("```")
+            text = (vor.rstrip() + "\n" + nach.strip()).strip()
+        out.append((int(m.group(1)), text))
+    return out, zu
 
 
 def _extra_headers():
@@ -297,7 +322,7 @@ def refine(user_message, project_context, history, base_url, model, api_key, max
 
     if decision_type == "plan":
         sm = SUMMARY_RE.search(reply)
-        step_matches = STEP_RE.findall(reply)
+        step_matches, letzter_zu = _parse_steps(reply)
         if not sm or not step_matches:
             return {"type": "error", "error": "Kein ```summary-/```step-N-Block gefunden.",
                     "raw": reply, "retryable": True}, history
@@ -307,14 +332,18 @@ def refine(user_message, project_context, history, base_url, model, api_key, max
         # nicht-leere Treffer, nicht einfach "erster Treffer gewinnt".
         by_num = {}
         for n, text in step_matches:
-            n = int(n)
-            text = text.strip()
             if text or n not in by_num:
                 by_num[n] = text
         steps = [{"num": n, "instruction": by_num[n]} for n in sorted(by_num)]
         leer = [s["num"] for s in steps if not s["instruction"]]
         if leer:
             return {"type": "error", "error": f"Leere(r) Schritt-Block(e) im Plan: {leer}.",
+                    "raw": reply, "retryable": True}, history
+        if [s["num"] for s in steps] != list(range(1, len(steps) + 1)) or not letzter_zu:
+            return {"type": "error", "error": "Plan unvollstaendig: Schritte "
+                    f"{[s['num'] for s in steps]}"
+                    + ("" if letzter_zu else ", der letzte Block ist nicht mit ``` geschlossen")
+                    + ". Sende den ganzen Plan erneut, lueckenlos ab step-1.",
                     "raw": reply, "retryable": True}, history
         return {"type": "plan", "summary": sm.group(1).strip(), "steps": steps, "raw": reply}, history
 
@@ -608,7 +637,14 @@ def run_plan_chained(steps, args):
     Nach JEDEM Schritt wird angehalten und das Ergebnis gezeigt, bevor es
     weitergeht (--yes-all-steps ueberspringt das) -- Kapitel 57: ein
     automatischer Verifikations-/Fortschritts-Schritt darf nicht selbst
-    entscheiden, er soll nur informieren."""
+    entscheiden, er soll nur informieren.
+
+    Ausnahme: ein ABGEBROCHENER Lauf (Returncode ungleich 0, Punkt offen)
+    bekommt einen zweiten, frischen Lauf auf dem vorhandenen Stand. Bricht
+    auch der ab, endet die Kette mit --yes-all-steps, statt weitere Schritte
+    auf eine fehlende Grundlage zu bauen (real beobachtet: Backend-Schritt
+    abgebrochen, Oberflaeche trotzdem gebaut, 37 Tests rot).
+    Gibt True zurueck, wenn kein Schritt abgebrochen blieb."""
     plan_path = write_plan_file(steps, args.dir)
     if plan_path:
         print(f"Plan gespeichert: {plan_path}", flush=True)
@@ -642,14 +678,28 @@ def run_plan_chained(steps, args):
         status = read_plan_status(args.dir)
         entry = next((s for s in status if s["num"] == step["num"]), None)
         checked = bool(entry and entry["done"])
+        if rc not in (0, 130, 143) and not checked:        # 130/143: vom Menschen beendet
+            print(f"⚠ Schritt {step['num']}: Lauf abgebrochen (returncode {rc}) -- "
+                  "zweiter Versuch auf dem vorhandenen Stand.", flush=True)
+            rc = _run_mc("Ein frueherer Lauf fuer diesen Schritt ist mittendrin "
+                         "abgebrochen; angefangene Aenderungen koennen schon im Projekt "
+                         "stehen. Stelle zuerst fest, was davon da ist und funktioniert, "
+                         "und bring den Schritt dann zu Ende.\n\n" + per_step_instruction, args)
+            entry = next((s for s in read_plan_status(args.dir) if s["num"] == step["num"]), None)
+            checked = bool(entry and entry["done"])
+        abgebrochen = rc != 0 and not checked
         if not checked:
             print(f"⚠ Schritt {step['num']}: mc.py hat den Punkt in {PLAN_FILE_NAME} "
                   f"NICHT selbst abgehakt (returncode {rc}) -- unklar, ob er wirklich "
                   f"fertig ist. Bitte pruefen.", flush=True)
 
         if step is steps[-1]:
-            break
+            return not abgebrochen
         if getattr(args, "yes_all_steps", False):
+            if abgebrochen:
+                print(f"Kette angehalten: Schritt {step['num']} ist nicht fertig, die "
+                      f"folgenden bauen darauf auf. Offene Punkte: {PLAN_FILE_NAME}.", flush=True)
+                return False
             continue
         try:
             fb = input("Weiter zum naechsten Schritt? [Enter]=ja · n=abbrechen> ").strip()
@@ -658,7 +708,8 @@ def run_plan_chained(steps, args):
         if fb.lower() in ("n", "nein", "no", "q", "abbrechen"):
             print("Kette angehalten. Restliche Schritte bleiben offen in "
                   f"{PLAN_FILE_NAME} und koennen spaeter fortgesetzt werden.", flush=True)
-            return
+            return True
+    return True
 
 
 def _main():
@@ -736,7 +787,8 @@ def _main():
             if fb:
                 nachricht = fb
                 continue
-            run_plan_chained(decision["steps"], args)
+            if not run_plan_chained(decision["steps"], args):
+                raise SystemExit(1)
             return
 
         # decision["type"] == "spec"

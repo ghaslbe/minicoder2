@@ -2187,6 +2187,8 @@ def test_kill_schutz_ignoriert_umleitungen():
     # Real beobachtet: 'kill PID 2>/dev/null; sleep 1; ...' wurde abgelehnt,
     # obwohl PID ein von mc verfolgter Prozess war -- das Modell verlor danach
     # mehrere Schritte an Aufraeum-Versuche und lief ins Schrittlimit.
+    import subprocess
+    fremd = subprocess.Popen(["sleep", "30"], start_new_session=True)
     eigen = mc._TrackedProcess(os.getpid(), "x")
     mc.BG_PROCS.append(eigen)
     pid = os.getpid()
@@ -2195,10 +2197,12 @@ def test_kill_schutz_ignoriert_umleitungen():
                     f"kill -TERM {pid} >/dev/null 2>&1", f"kill {pid} &>/dev/null && echo x",
                     f"kill -9 {pid} || true"):
             assert mc._shell_guard(cmd) == "", cmd
-        for cmd in ("kill 1", f"kill {pid} 1", f"kill {pid} 2 >/dev/null",
-                    "kill 2>/dev/null", f"kill {pid} 99999999 2>/dev/null"):
+        for cmd in ("kill 1", f"kill {pid} 1", f"kill {pid} 1 >/dev/null",
+                    "kill 2>/dev/null", f"kill {pid} {fremd.pid} 2>/dev/null"):
             assert "ABGELEHNT" in mc._shell_guard(cmd), cmd
     finally:
+        fremd.kill()
+        fremd.wait()
         mc.BG_PROCS.remove(eigen)
 
 
@@ -2226,6 +2230,7 @@ def test_list_dir_und_ueberblick_zeigen_mc_eigene_dateien_nicht():
 
 def _lauf_mit_notizen_nachfrage(monkeypatch, max_steps, zugabe, antworten):
     monkeypatch.setattr(mc, "MAX_STEPS", max_steps)
+    monkeypatch.setattr(mc, "MAX_STEPS_GROWTH", 1.0)      # hier geht es nur um die Zugabe
     monkeypatch.setattr(mc, "FINISH_GRACE_STEPS", zugabe)
     monkeypatch.setattr(mc, "GIT_ROLLBACK", False)
     monkeypatch.setattr(mc, "CHECK", False)
@@ -2551,7 +2556,7 @@ def test_sandbox_sperrt_fremde_ordner_und_internet(monkeypatch, tmp_path_factory
 
 
 def test_heredoc_inhalt_ist_kein_kommando(monkeypatch):
-    cmd = "python3 - <<'PY'\nprint('a', /api/persons, 1)\nPY\ncat /etc/passwd"
+    cmd = "python3 - <<'PY'\nprint('a', /etc/persons, 1)\nPY\ncat /etc/passwd"
     monkeypatch.setattr(mc, "_sandbox_ok", lambda: True)
     assert "/etc/passwd" in mc._shell_guard(cmd)            # nach dem Block wird weiter geprueft
     assert mc._shell_guard(cmd.replace("cat /etc/passwd", "echo ok")) == ""
@@ -2585,3 +2590,102 @@ def test_schrittlimit_begrenzt_weiterhin_antworten(monkeypatch, capsys):
     mc.run_task([{"role": "system", "content": "s"}, {"role": "user", "content": "a"}], "m")
     out = capsys.readouterr().out
     assert out.count("» run") == 3 and "Schrittlimit (3) erreicht" in out
+
+
+def _langer_lauf(monkeypatch, capsys, antwort, wachstum=2.0):
+    monkeypatch.setattr(mc, "CHECK", False)
+    monkeypatch.setattr(mc, "GIT_ROLLBACK", False)
+    monkeypatch.setattr(mc, "AUTO_YES", True)
+    monkeypatch.setattr(mc, "MAX_STEPS", 8)
+    monkeypatch.setattr(mc, "MAX_STEPS_GROWTH", wachstum)
+    anfragen = []
+
+    def chat(messages, model):
+        anfragen.append(1)
+        return antwort(len(anfragen))
+    monkeypatch.setattr(mc, "chat_stream", chat)
+    mc.run_task([{"role": "system", "content": "s"}, {"role": "user", "content": "a"}], "m")
+    return len(anfragen) - 1, capsys.readouterr().out        # ohne die Uebergabe
+
+
+def _schreibe(name, text):
+    return ('```action\n{"action":"write_file","path":"%s"}\n```\n```content\n%s\n```' % (name, text))
+
+
+def test_schrittlimit_waechst_bei_fortschritt_und_bleibt_begrenzt(monkeypatch, capsys):
+    schritte, out = _langer_lauf(monkeypatch, capsys, lambda n: _schreibe(f"d{n}.txt", f"Inhalt {n}"))
+    assert schritte == 16 and "+ 8 Verlaengerung" in out
+
+
+def test_schrittlimit_waechst_nicht_ohne_neue_aenderungen(monkeypatch, capsys):
+    schritte, out = _langer_lauf(
+        monkeypatch, capsys, lambda n: '```action\n{"action":"run","command":"echo %d"}\n```' % n)
+    assert schritte == 8 and "verlaengert" not in out
+
+
+def test_schrittlimit_wachstum_abschaltbar(monkeypatch, capsys):
+    schritte, _ = _langer_lauf(monkeypatch, capsys, lambda n: _schreibe(f"d{n}.txt", str(n)), wachstum=1.0)
+    assert schritte == 8
+
+
+def test_suchmuster_und_url_pfade_sind_keine_fremden_ordner():
+    for cmd in ("sed -n '/^async function load/,/^}/p' app.js", "grep -n '/api/persons,' app.py",
+                "awk '/^def /' app.py"):
+        assert mc._shell_guard(cmd) == "", cmd
+    for cmd in ("cat /etc/passwd", "ls /Us*/", "cat /usr/../etc/passwd", "sed -n 1p /etc/hosts"):
+        assert mc._shell_guard(cmd), cmd
+
+
+def test_kill_eigener_start_im_selben_kommando():
+    start = "python3 app.py > x.log 2>&1 & "
+    for rest in ("echo $! > s.pid; sleep 1; kill $(cat s.pid)", 'echo $! > "$TMPDIR/s.pid"; kill "$(cat "$TMPDIR/s.pid")"',
+                 "P=$!; sleep 1; kill $P", 'P=$!; kill -9 "${P}" 2>/dev/null', "sleep 1; kill $!", "sleep 1; kill %1"):
+        assert mc._shell_guard(start + rest) == "", rest
+    for cmd in ("kill $(cat s.pid)", "kill $P", "kill $!", start + "kill $(cat fremd.pid)", start + "kill 1",
+                start + "P=$!; kill $Q"):
+        assert "ABGELEHNT" in mc._shell_guard(cmd), cmd
+
+
+def test_kill_auf_beendeten_prozess_ist_harmlos():
+    import subprocess
+    p = subprocess.Popen([sys.executable, "-c", "pass"])
+    p.wait()
+    assert mc._shell_guard(f"kill {p.pid}; echo ok") == ""
+    assert "deine laufenden: keine" in mc._shell_guard(f"kill {os.getpid()}")
+
+
+@pytest.mark.skipif(not mc._find_browser(), reason="kein Chromium-artiger Browser installiert")
+def test_browser_check_meldet_ueberstehenden_inhalt():
+    reiter = "".join(f"<button style='flex:none;width:120px'>Reiter {i}</button>" for i in range(6))
+    with open("seite.html", "w", encoding="utf-8") as f:
+        f.write("<!doctype html><title>T</title><main style='width:900px'>"
+                f"<nav id='zuviel' style='display:flex;width:600px'>{reiter}</nav>"
+                f"<nav id='scrollt' style='display:flex;width:600px;overflow-x:auto'>{reiter}</nav>"
+                f"<nav id='passt' style='display:flex;width:800px'>{reiter}</nav></main>")
+    ok, msg = mc.do_browser_check({"path": "seite.html"})
+    assert ok, msg
+    assert "nav#zuviel (120 px)" in msg
+    assert "scrollt" not in msg.split("Sichtbarer Text")[0] and "nav#passt" not in msg
+
+
+def test_zu_grosser_tool_aufruf_bittet_um_kleinere_schritte(monkeypatch):
+    anfragen = []
+
+    def fake(messages, model, attempts=3, tools=None):
+        anfragen.append(messages[-1]["content"])
+        if len(anfragen) < 3:
+            raise mc.ToolReplyTooLarge()
+        reply = mc.NativeReply("", [{"id": "a", "type": "function", "function": {"name": "finish", "arguments": "{}"}}])
+        return reply, "tool_calls"
+    monkeypatch.setattr(mc, "_chat_once_retry", fake)
+    verlauf = [{"role": "user", "content": "auftrag"}]
+    assert mc.native_chat_stream(verlauf, "m", []).calls[0]["id"] == "a"
+    assert anfragen[0] == "auftrag" and "zu gross" in anfragen[1] and "Grundgeruest" in anfragen[2]
+    assert len(verlauf) == 1                    # die Bitte bleibt nicht im Verlauf
+
+
+def test_groessengrenze_waechst_mit_dem_antwort_limit(monkeypatch):
+    monkeypatch.setattr(mc, "_max_tokens", lambda: 4000)
+    assert mc._max_tool_chars() == mc.MAX_REPLY_CHARS
+    monkeypatch.setattr(mc, "_max_tokens", lambda: 16000)
+    assert mc._max_tool_chars() == 80000
