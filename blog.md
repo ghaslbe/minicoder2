@@ -8294,6 +8294,62 @@ Tests: 376 -> 389 gruen, einer davon prueft die Sperren mit echter Sandbox. Nich
 gemessen: ob die Aenderungen Laeufe messbar verkuerzen, und wie sich die
 schwaechere Pruefung unter Linux und Windows schlaegt.
 
+### Nachtrag: wie viel Speicher das alles braucht
+
+Die Frage war einfach: Was belegen Modell-Server, Modell und Werkzeug zusammen,
+wenn ein Tetris mit Vite-Oberflaeche und Flask-Highscores entsteht? Gemessen wurde
+alle 2 Sekunden, waehrend nebenher die lange Kette weiterlief:
+
+| Teil | ohne Grenze, Hoechstwert | mit `--max-memory 48G`, Hoechstwert |
+|---|---:|---:|
+| Splash mit Muse Glimmer | 90,9 GB | 23,5 GB |
+| Splash-Verwaltung | 0,7 GB | 0,3 GB |
+| `mc.py` samt npm, Vite, Flask und Pruef-Browser | 0,56 GB | 0,37 GB |
+| `mc_web.py` | 21 MB | 21 MB |
+| das fertige Spiel allein | 111 MB | 111 MB |
+
+Das Modell selbst braucht knapp 20 GB. Der grosse Rest waren rund 71 GB alte
+Gespraeche, die Splash aufhebt, solange Speicher frei ist; gleichzeitig benutzt
+wurden davon hoechstens 6,4 GB. macOS meldete dabei schon knappen Speicher. Mit der
+Grenze blieb das Tempo gleich (130 statt 131 Tok/s im Median, 97,5 statt 97,7 %
+aus dem Zwischenspeicher). Der zweite Bau dauerte 473 statt 343 s, schrieb aber
+auch 78.000 statt 47.000 Token.
+
+Nicht belegt: je ein Lauf, der zweite direkt nach dem Neustart, und die 48 GB
+wurden nie erreicht. Was an der Grenze passiert, zeigt diese Messung nicht.
+
+### Nachtrag: was seit der langen Kette dazukam
+
+- **Unabhaengige Abnahme** (`po.py --abnahme`): Ein frischer Lauf kennt nur den
+  Wunsch, benutzt eine Kopie der App und versucht, sie kaputtzumachen. Anlass:
+  Gruene Tests und meine Standardpruefung liessen schwere Fehler durch.
+- **Sehen und Klicken:** Modelle mit Bildverstaendnis bekommen Bildschirmfotos der
+  Seite, `browser_check` klickt, tippt und waehlt aus. Oeffentliche Seiten nur mit
+  `--web`.
+- **`mc_web.py`:** Laeufe im Browser verfolgen, freigeben, anhalten, mit einem
+  Hinweis lenken, spaeter fortsetzen oder loeschen, auch vom Handy. Dazu
+  Arbeitsverzeichnis waehlen, Dateien jeder Art hochladen und die fertige App mit
+  einem Klick starten (im Terminal `--start`).
+- **`mc.json`:** Einstellungen pro Projekt. Heikle Werte wie ein anderer Endpunkt
+  gelten erst nach einer Bestaetigung.
+- **Rueckfragen und Annahmen:** mc fragt, wenn etwas Wichtiges offen ist, und nennt
+  am Ende, was es selbst angenommen hat. Erst machten lange Regeln dazu Muse
+  langsamer (Median 2556 -> 3913 Token). **Fix:** Die Erinnerung kommt erst nach dem
+  ersten erfolgreichen Lauf.
+- **Ein Auftrag pro Ordner:** Zwei gleichzeitige Laeufe im selben Ordner haetten
+  sich ueberschrieben. Die Oberflaeche reiht den zweiten jetzt ein oder schickt ihn
+  als Zusatz an den laufenden.
+
+Stand der Kette am 27.12.2026: 36 von 41 Wuenschen sind gebaut und bestehen die
+Standardpruefung, ohne Hilfe am Code der App. Fehlerfrei ist sie damit nicht. Bei
+genauerem Nachrechnen fielen Dinge auf, die kein Test sah: Eine Formel wie
+`9^9^9^9` blockiert das Speichern aller Personen, die Zeitreise zeigt das heutige statt des
+damaligen Alters, und Ablaeufe mit Ereignis-Ausloeser starten nie. Letzteres lag
+nicht am Modell: Ein Fehler in `po.py` hatte den Planschritt verloren. Die
+Befunde bekommt Muse am Ende als Beschreibung, nicht als Loesung.
+
+Tests: 389 -> 480 gruen.
+
 ### Was offen bleibt
 
 - **Schrittlimit.** 40 ist fuer Qwen4 zu knapp; ob ein hoeheres Limit die

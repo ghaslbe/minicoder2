@@ -134,6 +134,38 @@ MC_MODEL=gemma-4-26b-a4b-it@mxfp4 \
 > eigenes Text-Action-Protokoll und funktioniert deshalb auch mit Ollama-
 > Servern und Modellen, die kein Function-Calling unterstützen.
 
+### Speicherbedarf
+
+`mc` selbst fällt kaum ins Gewicht, fast alles braucht der Modell-Server.
+Gemessen alle 2 Sekunden, während `mc.py` über `mc_web.py` ein Tetris mit Vite
+und Flask-Highscores baute (Mac mit M5 Max, 128 GB, Splash 1.9.2 mit
+`Muse-Glimmer-1.5-30B-MLX-4bit`; nebenher lief ein zweiter langer Lauf):
+
+| Teil | ohne Grenze, Höchstwert | mit `--max-memory 48G`, Höchstwert |
+|---|---:|---:|
+| Splash mit Modell | 90,9 GB | 23,5 GB |
+| davon das Modell samt Arbeitsspeicher | 19,7 GB | 19,3 GB |
+| Splash-Verwaltung (Python) | 0,7 GB | 0,3 GB |
+| `mc.py` | 85 MB | 87 MB |
+| `mc_web.py` | 21 MB | 21 MB |
+| `mc.py` samt allem, was es beim Bauen startet (npm, Vite, Flask, Prüf-Browser) | 0,56 GB | 0,37 GB |
+| das fertige Spiel allein (Vite 81 MB, Flask 30 MB) | 111 MB | 111 MB |
+
+- **Splash nimmt sich, was frei ist.** Ohne Grenze füllt es den Speicher mit
+  alten Gesprächen, damit es sie nicht neu lesen muss: hier rund 71 GB, davon
+  höchstens 6,4 GB gerade in Benutzung. macOS meldete dabei knappen Speicher.
+- **Mit Grenze gleich schnell:** im Median 130 statt 131 Tok/s, aus dem
+  Zwischenspeicher kamen 97,5 statt 97,7 % der Eingabe. Der zweite Bau dauerte
+  länger (473 statt 343 s), das Modell schrieb dabei aber auch 78.000 statt
+  47.000 Token.
+- **Einschränkung:** je ein Lauf, der zweite direkt nach dem Neustart. Die 48 GB
+  wurden nicht ausgeschöpft; wie es sich an der Grenze verhält, ist nicht
+  gemessen.
+
+```bash
+splash serve --model <modell> --max-memory 48G --port 8001
+```
+
 ### Cloud-Endpoints (OpenRouter & Co.)
 
 Da `mc` nur die OpenAI-kompatible API spricht, läuft es auch gegen Cloud-Anbieter
