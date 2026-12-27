@@ -228,8 +228,14 @@ Ctrl-D beendet den Chat, `/help` zeigt die Slash-Kommandos:
 
 ![mc.py schließt den ersten Auftrag ab und nimmt einen Folgeauftrag entgegen](docs/screenshots/mc-chat-folgeauftrag.png)
 
+**Rückfragen und Annahmen.** Lässt ein Auftrag etwas Wichtiges offen, fragt `mc.py`
+mit zwei oder drei Vorschlägen nach. Mit `--yes` wartet es höchstens fünf Minuten
+(`MC_ASK_TIMEOUT` in Sekunden, `0` = nie fragen), dann entscheidet es selbst; in
+Skripten ohne Terminal fragt es nie. Am Ende steht unter „Das habe ich angenommen“,
+was es für dich entschieden hat.
+
 **`po.py` als Vorstufe.** `po.py` fragt nach dem Wunsch, stellt höchstens eine
-Rückfrage und zeigt den fertigen Auftragstext. Enter startet `mc.py` damit,
+Rückfrage mit Vorschlägen und zeigt seine Annahmen und den fertigen Auftragstext. Enter startet `mc.py` damit,
 ein Text ändert den Auftrag, `n` bricht ab. Bei größeren Wünschen entsteht
 stattdessen ein Plan aus mehreren Schritten, die nacheinander als eigene
 `mc.py`-Läufe gebaut werden. `--yes` und `--check` werden an `mc.py`
@@ -314,7 +320,7 @@ Ollama gibt es keine Preise → nur die IDs.
 | `--ca-bundle P`  | Pfad zu eigenem CA-Zertifikat (z. B. Zscaler-Root)    |
 | `--insecure`     | TLS-Prüfung abschalten (nur als Notnagel)             |
 | `-v`, `--verbose`| Passive Statuszeilen (Verbindung, Anfrage, Antwort)   |
-| `--yes`          | Alle Schreib-/Run-Aktionen ohne Rückfrage ausführen   |
+| `--yes`          | Alle Schreib-/Run-Aktionen ohne Freigabe ausführen    |
 | `-h`, `--help`   | Hilfe anzeigen                                         |
 
 ### Plan-Modus (`--plan`)
@@ -563,6 +569,7 @@ kommt sie in die `.gitignore`, und das Modell kann sie nicht lesen.
 | `MC_MAX_STEPS_GROWTH` | `2` | Wird das Limit knapp und das Modell schreibt noch neue Änderungen, wächst es um je die Hälfte, höchstens bis zu diesem Faktor; `1` = nie |
 | `MC_FINISH_GRACE_STEPS` | `3`                 | Zugabe aufs Schrittlimit je Abschluss-Nachfrage (Check, Plan, Notizen, Diff-Review); `0` = keine |
 | `MC_BROWSER` | automatisch gefunden      | Pfad zum Browser für `browser_check`; `0` = Browser-Check aus |
+| `MC_ASK_TIMEOUT` | `300`              | So viele Sekunden wartet eine Rückfrage mit `--yes` auf Antwort; `0` = nie fragen |
 | `MC_SITZUNG` | `1`                    | `0` = Lauf nicht für `mc_web.py` unter `~/.mc/sitzungen` mitschreiben |
 | `MC_WEB` | `0`                        | `1` (oder `--web`) = `browser_check` darf auch fremde Webseiten öffnen |
 | `MC_VISION` | `auto`                    | Bildschirmfotos an das Modell mitgeben: `auto` = wenn der Server es als bildfähig ausweist, sonst `1`/`0` |

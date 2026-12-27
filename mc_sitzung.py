@@ -111,6 +111,7 @@ class Sitzung:
         self._antworten = {}
         self._frage = ""
         self._wartet = False       # input() laeuft und darf unterbrochen werden
+        self._zeit_um = False      # die Frist der offenen Frage ist abgelaufen
         self._pause = False
         self._stopp = False
         self._stopp_neu = False
@@ -256,14 +257,23 @@ class Sitzung:
             # die eine Shell im Hintergrund gestartet hat, oft abgeschaltet.
             self._stopp_neu = False
             raise KeyboardInterrupt
-        if self._wartet and self._frage in self._antworten:
+        if self._wartet and (self._zeit_um or self._frage in self._antworten):
             self._wartet = False
             raise _Antwort()
 
+    def _klingeln(self, kennung):
+        with self._schloss:
+            if self._wartet and self._frage == kennung:
+                self._zeit_um = True
+                os.kill(os.getpid(), signal.SIGUSR1)
+
     # ---- Stellen, an denen mc.py nachfragt ----
-    def eingabe(self, prompt, art, text=""):
+    def eingabe(self, prompt, art, text="", frist=0, wahl=()):
         """Wie input(), nur dass die Antwort auch aus der Oberflaeche kommen darf.
-        art: freigabe | frage | plan | auftrag."""
+        art: freigabe | frage | plan | auftrag. Mit frist (Sekunden) kommt None
+        zurueck, wenn bis dahin niemand geantwortet hat. wahl: Vorschlaege."""
+        if frist and not self.fern and not self._signal_ok:
+            return None            # input() liesse sich nicht unterbrechen
         with self._schloss:
             if art == "auftrag" and self._hinweise:
                 # Kam nach dem letzten Schritt noch etwas: gilt als naechster Auftrag.
@@ -271,12 +281,16 @@ class Sitzung:
             self._stopp = False
             kennung = self._frage = secrets.token_hex(6)
         klar = text or ANSI.sub("", prompt).strip()
-        self.ereignis("frage", frage=kennung, typ=art, text=klar)
-        self._setze("wartet", frage=kennung, typ=art, text=klar)
+        bis = time.time() + frist if frist else 0
+        mehr = {**({"wahl": list(wahl)} if wahl else {}), **({"bis": bis} if bis else {})}
+        self.ereignis("frage", frage=kennung, typ=art, text=klar, **mehr)
+        self._setze("wartet", frage=kennung, typ=art, text=klar, **mehr)
+        self._zeit_um = False
+        wecker = None
         antwort = None
         try:
             if self.fern:
-                while kennung not in self._antworten:
+                while kennung not in self._antworten and not (bis and time.time() > bis):
                     time.sleep(0.1)
                     if art == "auftrag":
                         with self._schloss:
@@ -285,6 +299,10 @@ class Sitzung:
             else:
                 try:
                     self._wartet = True
+                    if bis:
+                        wecker = threading.Timer(frist, self._klingeln, (kennung,))
+                        wecker.daemon = True
+                        wecker.start()
                     if kennung in self._antworten:      # schneller als das Terminal
                         raise _Antwort()
                     antwort = input(prompt)
@@ -294,10 +312,15 @@ class Sitzung:
                     self._wartet = False
             with self._schloss:
                 antwort = self._antworten.pop(kennung, None) if antwort is None else antwort
+                if antwort is None and bis:
+                    self.ereignis("info", text="Keine Antwort, mc entscheidet selbst")
+                    return None
                 antwort = antwort or ""
             self.ereignis("antwort", frage=kennung, text=antwort)
             return antwort
         finally:
+            if wecker:
+                wecker.cancel()
             with self._schloss:
                 self._frage = ""
                 self._antworten.clear()

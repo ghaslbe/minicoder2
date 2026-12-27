@@ -509,3 +509,74 @@ def test_weitermachen_und_loeschen_ueber_die_oberflaeche(web, heim, monkeypatch)
     assert web(weg + "loeschen", {}, keks=keks)[0] == 200
     assert not os.path.exists(s.pfad) and (ort / "behalten.txt").exists() and os.path.isdir(fremd.pfad)
     assert web(weg + "verlauf", keks=keks)[0] == 404
+
+
+# ------------------------------ Rueckfragen und Annahmen ------------------------------
+
+@pytest.fixture
+def frager(heim, monkeypatch):
+    import mc
+    monkeypatch.setattr(mc, "AUTO_YES", True, raising=False)
+    monkeypatch.setattr(mc, "FRAGEN", [])
+    monkeypatch.setattr(mc, "OFFENE_FRAGEN", [])
+    s = mc_sitzung.Sitzung("/p", "m", True, fern=mc_sitzung.neue_id())
+    monkeypatch.setattr(mc, "SITZUNG", s)
+    yield mc, s
+    s.ende()
+
+
+def test_selbststaendiger_lauf_fragt_und_nimmt_den_vorschlag(frager):
+    mc, s = frager
+    def antworten():
+        st = warte(lambda: stand(s).get("frage") and stand(s))
+        assert st["wahl"] == ["Nur ich", "Team"] and st["bis"] > time.time() + 200
+        mc_sitzung.sende(s.pfad, "antwort", "2", st["frage"])
+    f = threading.Thread(target=antworten)
+    f.start()
+    assert mc.do_ask({"question": "Fuer wen?", "options": ["Nur ich", "Team", " "]}) == (True, "Antwort des Nutzers: Team")
+    f.join()
+    assert not mc.OFFENE_FRAGEN and "QUESTIONS:" in mc.system_prompt(False)
+
+
+def test_ohne_antwort_geht_es_weiter_und_die_annahme_steht_am_ende(frager, monkeypatch, capsys):
+    mc, s = frager
+    monkeypatch.setattr(mc, "ASK_TIMEOUT", 1)
+    beginn = time.time()
+    assert "Keine Antwort" in mc.do_ask({"question": "Fuer wen?"})[1] and 0.9 < time.time() - beginn < 4
+    assert stand(s)["stand"] == "laeuft"
+    monkeypatch.setattr(mc, "ASK_TIMEOUT", 0)
+    assert "niemand" in mc.do_ask({"question": "Und was noch?"})[1] and "QUESTIONS:" not in mc.system_prompt(False)
+    mc._zeige_annahmen({"assumptions": ["Nur eine Person"]})
+    text = capsys.readouterr().out
+    assert "Das habe ich angenommen" in text and "• Nur eine Person" in text
+    assert "selbst entschieden: Fuer wen?" in text and "selbst entschieden: Und was noch?" in text
+
+
+def test_lauf_ohne_nutzer_wartet_nie(monkeypatch, capsys):
+    import mc
+    monkeypatch.setattr(mc, "AUTO_YES", True, raising=False)
+    monkeypatch.setattr(mc, "SITZUNG", None)
+    monkeypatch.setattr(sys, "stdin", open(os.devnull))
+    assert "niemand" in mc.do_ask({"question": "Fuer wen?"})[1]
+    mc.OFFENE_FRAGEN.clear()
+
+
+FRIST = """
+import sys; sys.path.insert(0, %r)
+import mc_sitzung
+s = mc_sitzung.Sitzung("/p", "m", True)
+print("ERGEBNIS", s.eingabe("Frage? ", "frage", "F", 1), s.eingabe("Frage? ", "frage", "F", 30), flush=True)
+"""
+
+
+def test_frist_unterbricht_auch_die_eingabe_im_terminal(heim):
+    p = subprocess.Popen([sys.executable, "-c", FRIST % WURZEL], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, env=dict(os.environ))
+    time.sleep(1.8)
+    aus, _ = p.communicate("spaet\n", timeout=10)
+    assert "ERGEBNIS None spaet" in aus
+
+
+def test_symbol_auch_vor_der_anmeldung(web):
+    for weg, art, anfang in (("/icon.svg", "image/svg+xml", b"<svg"), ("/icon.png", "image/png", b"\x89PNG"), ("/favicon.ico", "image/png", b"\x89PNG")):
+        code, inhalt, r = web(weg)
+        assert code == 200 and inhalt.startswith(anfang) and r.getheader("Content-Type").startswith(art)

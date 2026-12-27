@@ -53,6 +53,7 @@ FELDER = {
     "fence": Feld("MC_FENCE", "janein", "Text-Protokoll mit Blöcken", standard="an"),
     "analyse": Feld("MC_ANALYSE", "janein", "Erst analysieren", standard="aus"),
     "verbose": Feld("MC_VERBOSE", "janein", "Ausführliche Ausgabe", standard="aus"),
+    "ask_timeout": Feld("MC_ASK_TIMEOUT", "zahl", "Auf Antworten warten", "In Sekunden, beim selbstständigen Arbeiten; 0 = nie fragen", "300"),
     "stall_timeout": Feld("MC_STALL_TIMEOUT", "zahl", "Geduld ohne Antwort", "In Sekunden", "150"),
     "max_reply_chars": Feld("MC_MAX_REPLY_CHARS", "zahl", "Zeichen je Antwort", standard="40000"),
     "provider": Feld("MC_PROVIDER", "text", "Anbieter", "Nur OpenRouter"),

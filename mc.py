@@ -77,10 +77,13 @@ except ImportError:
     mc_start = None
 
 
-def _eingabe(prompt, art, text=""):
-    """input(), das auch eine Antwort aus der Weboberflaeche annimmt."""
+def _eingabe(prompt, art, text="", frist=0, wahl=()):
+    """input(), das auch eine Antwort aus der Weboberflaeche annimmt. Mit frist
+    kommt None zurueck, wenn so viele Sekunden lang niemand antwortet."""
     if SITZUNG:
-        return SITZUNG.eingabe(prompt, art, text)
+        return SITZUNG.eingabe(prompt, art, text, frist, wahl)
+    if frist:
+        return None
     return input(prompt)
 
 
@@ -776,6 +779,10 @@ READ_ONLY_STREAK_LIMIT = 12  # NUR-LESE-Aktionen (auch verschiedene Dateien) in 
 # Stillstands-Timeout fuer den Streaming-Request: siehe Kommentar in _chat_once()
 # an der Stelle, wo er geprueft wird -- schuetzt vor per Keep-Alive endlos
 # offengehaltenen, aber tatsaechlich haengenden Generierungen.
+# Beim selbststaendigen Arbeiten (--yes): so lange wartet eine Rueckfrage auf
+# den Nutzer, dann entscheidet das Modell selbst. 0 = nie fragen.
+ASK_TIMEOUT = int(_setting("MC_ASK_TIMEOUT", "ask_timeout", 300))
+MAX_FRAGEN = 3             # je Auftrag, nur mit --yes: danach selbst entscheiden
 STALL_TIMEOUT = int(_setting("MC_STALL_TIMEOUT", "stall_timeout", 150))
 
 # Runaway-Schutz: Modelle koennen mitten in EINER Antwort kollabieren (real
@@ -3904,19 +3911,60 @@ def code_outline(root=".", max_files=30):
 def do_ask(args):
     """Stellt dem Nutzer eine Frage (z.B. um einen Plan bestaetigen zu lassen)
     und gibt dessen Antwort an den Agenten zurueck."""
-    question = (args.get("question") or "").strip() or "(keine Frage angegeben)"
+    question = str(args.get("question") or "").strip() or "(keine Frage angegeben)"
+    wahl = args.get("options")
+    wahl = [" ".join(str(w).split()) for w in wahl if str(w).strip()][:4] if isinstance(wahl, list) else []
     print(f"{C.CYAN}{C.BOLD}» Rueckfrage:{C.RESET} {question}")
-    if AUTO_YES:
-        print(f"{C.DIM}(--yes aktiv: ohne Rueckfrage fortfahren){C.RESET}")
-        return True, "Auto-Modus (--yes): triff sinnvolle Annahmen und fahre ohne Rueckfrage fort."
+    for nr, w in enumerate(wahl, 1):
+        print(f"   {nr}) {w}")
+    selbst = ("Triff selbst die sinnvollste Entscheidung, fahre fort und nenne sie im finish "
+              "unter assumptions.")
+    if AUTO_YES and (not _fragbar() or len(FRAGEN) >= MAX_FRAGEN):
+        OFFENE_FRAGEN.append(question)
+        print(f"{C.DIM}(ohne Rueckfrage fortfahren){C.RESET}")
+        return True, "Es antwortet gerade niemand. " + selbst
+    FRAGEN.append(question)
+    frist = ASK_TIMEOUT if AUTO_YES else 0
+    if frist:
+        print(f"{C.DIM}(ohne Antwort bis {time.strftime('%H:%M', time.localtime(time.time() + frist))} "
+              f"entscheidet mc selbst){C.RESET}")
     try:
-        ans = _eingabe(rl_prompt(f"{C.GREEN}{C.BOLD}deine Antwort> {C.RESET}"), "frage", question).strip()
+        ans = _eingabe(rl_prompt(f"{C.GREEN}{C.BOLD}deine Antwort> {C.RESET}"), "frage", question, frist, wahl)
     except EOFError:
-        return True, ("Keine Eingabe moeglich (nicht-interaktiv): triff sinnvolle "
-                      "Annahmen und fahre fort.")
+        ans = None
+    ans = (ans or "").strip()
     if not ans:
-        return True, "(keine Antwort) Triff eine sinnvolle Annahme und fahre fort."
+        OFFENE_FRAGEN.append(question)
+        return True, "Keine Antwort vom Nutzer. " + selbst
+    if ans.isdigit() and 1 <= int(ans) <= len(wahl):
+        ans = wahl[int(ans) - 1]
     return True, f"Antwort des Nutzers: {ans}"
+
+
+FRAGEN, OFFENE_FRAGEN = [], []      # je Auftrag: gestellte bzw. unbeantwortete Rueckfragen
+
+
+def _fragbar():
+    """Kann gerade jemand antworten? Ein Lauf ohne Terminal und ohne Oberflaeche
+    (Skript, Pipeline) darf nie auf eine Antwort warten."""
+    if not ((SITZUNG and SITZUNG.fern) or sys.stdin.isatty()):
+        return False
+    return not AUTO_YES or bool(SITZUNG and ASK_TIMEOUT > 0)
+
+
+def _zeige_annahmen(action):
+    """Was das Modell fuer den Nutzer entschieden hat, gut sichtbar am Ende.
+    Unbeantwortete Fragen stehen immer dabei, auch wenn das Modell sie verschweigt."""
+    liste = action.get("assumptions")
+    liste = [liste] if isinstance(liste, str) else liste if isinstance(liste, list) else []
+    liste = [" ".join(str(a).split()) for a in liste if str(a).strip()][:8]
+    liste += [f"Ohne Antwort selbst entschieden: {f}" for f in OFFENE_FRAGEN]
+    if liste:
+        print(f"\n{C.CYAN}{C.BOLD}Das habe ich angenommen (sag, was anders sein soll):{C.RESET}")
+        for a in liste:
+            print(f"  • {a}")
+    elif TOUCHED:
+        print(f"{C.DIM}Annahmen: keine genannt.{C.RESET}")
 
 
 def _generator_conflict(cmd):
@@ -5413,8 +5461,9 @@ NATIVE_TOOLS = [
                  {"pattern": _PATH, "path": _PATH}, ("pattern",)),
     _tool_schema("grep", "Search file contents by text or regex; returns file:line.",
                  {"pattern": _PATH, "path": _PATH}, ("pattern",)),
-    _tool_schema("ask", "Ask the user to resolve a genuinely unclear requirement.",
-                 {"question": _PATH}, ("question",)),
+    _tool_schema("ask", "Ask the user to resolve a genuinely unclear requirement. options = 2-3 short "
+                 "suggested answers, the recommended one first.",
+                 {"question": _PATH, "options": {"type": "array", "items": _STR}}, ("question",)),
     _tool_schema("run", "Run a shell command. Use background for servers.",
                  {"command": _PATH, "background": _BOOL,
                   "timeout": {"type": "integer", "minimum": 1, "maximum": 300}}, ("command",)),
@@ -5435,8 +5484,9 @@ NATIVE_TOOLS = [
                  {"task": _PATH}, ("task",)),
     _tool_schema("plan", "End the analysis phase with concrete changes, one file per point.",
                  {"punkte": {"type": "array", "items": _PATH, "minItems": 1}}, ("punkte",)),
-    _tool_schema("finish", "Finish after implementation and verification. Mention remaining issues.",
-                 {"summary": _STR}, ("summary",)),
+    _tool_schema("finish", "Finish after implementation and verification. Mention remaining issues. "
+                 "assumptions = decisions you made for the user that the request left open.",
+                 {"summary": _STR, "assumptions": {"type": "array", "items": _STR}}, ("summary",)),
 ]
 READ_TOOLS = {"read_file", "read_files", "list_dir", "find", "grep"}
 
@@ -5482,6 +5532,9 @@ def _native_actions(reply, tools):
             if fn["name"] not in schemas:
                 raise ValueError(f"Tool {fn['name']} ist in dieser Phase nicht erlaubt")
             args = json.loads(fn["arguments"])
+            for feld in ("options", "assumptions"):      # ein einzelner Text statt einer Liste ist kein Fehler
+                if isinstance(args, dict) and isinstance(args.get(feld), str):
+                    args[feld] = [args[feld]] if args[feld].strip() else []
             _validate_tool_args(args, schemas[fn["name"]])
             action = {"action": fn["name"], **args}
         except (ValueError, TypeError) as exc:
@@ -5585,10 +5638,10 @@ Available actions (field "action"):
   list_dir    -> {"action":"list_dir","path":"<path>"}
   find        -> {"action":"find","pattern":"<part of a name>"}
   grep        -> {"action":"grep","pattern":"<text or regex>"}  (searches file CONTENTS, returns file:line)
-  ask         -> {"action":"ask","question":"<question for the user>"}
+  ask         -> {"action":"ask","question":"<question for the user>","options":["<suggested answer>","<other answer>"]}
   run         -> {"action":"run","command":"<shell command>"}  (optional: "background":true for long-running processes like dev servers, "timeout":<sec, max 300>)
   browser_check -> {"action":"browser_check","url":"http://127.0.0.1:<port>/"}  (loads a LOCAL page in a headless browser: console errors with source line + the text visible after JavaScript ran; alternatively "path":"<html file>"; optional "steps":[{"do":"click|type|select|press|wait","target":"<visible label or CSS selector>","text":"<text or key>"}] operate the page like a user first)
-  finish      -> {"action":"finish","summary":"<short summary>"}
+  finish      -> {"action":"finish","summary":"<short summary>","assumptions":["<decision you made for the user>"]}
 
 Do NOT use <tool_call> tags, XML-style function calls (e.g. <function=...>),
 or any other built-in tool-calling syntax you may have been trained on —
@@ -5817,7 +5870,7 @@ Available actions (field "action"):
   find       -> {"action":"find","pattern":"<part of a name>"}
   grep       -> {"action":"grep","pattern":"<text or regex>"}  (searches file CONTENTS, returns file:line)
   explore    -> {"action":"explore","task":"<exploration task>"}  (broad exploration in fresh context, only the summary comes back)
-  ask        -> {"action":"ask","question":"<question for the user>"}
+  ask        -> {"action":"ask","question":"<question for the user>","options":["<suggested answer>","<other answer>"]}
   plan       -> {"action":"plan","punkte":["<file>: <concrete change>", "..."]}
 
 Rules:
@@ -5842,6 +5895,16 @@ I'll look at the backend first.
 
 FOLDER_RULE = ("\n\nBOUNDARIES: Stay inside the project directory; do not read or write other "
                "folders (scratch files go to \"$TMPDIR\"). ")
+ASK_RULE = ("\n\nQUESTIONS: The user can answer during this run. Before the first write, use the ask action (2-3 options, "
+            "recommended one first) only if a wrong guess about WHAT is wanted would mean redoing much of the work or "
+            "affect existing data, for example one person or several with logins. Decide everything else yourself; "
+            "most tasks need no question.")
+# Kommt erst nach dem ersten gelungenen Test ins Gespraech, nicht in den
+# Systemprompt: dort verlaengerte es das Nachdenken vor dem ersten Schreiben
+# um gut die Haelfte (gemessen mit Muse Glimmer: 2556 -> 3990 Token im Mittel).
+ASSUME_HINT = ("\n\n[HINWEIS VOM TOOL] Wenn du spaeter finish aufrufst: Nenne unter \"assumptions\" in hoechstens "
+               "5 kurzen Saetzen, was du bei Verhalten, Umfang oder Daten fuer den Nutzer entschieden hast, "
+               "obwohl der Auftrag es offenliess. Keine technischen Details; leere Liste, wenn es nichts gibt.")
 NET_RULE = ("Use the internet only when the task asks for it or to install a dependency the "
             "task really needs; never send project data anywhere.")
 NO_NET_RULE = ("There is NO internet access: only "
@@ -5861,7 +5924,8 @@ def system_prompt(fence, analyse=False):
     """Systemprompt samt Grenzen: das Modell weiss von Anfang an, was es darf,
     statt es durch Fehlschlaege herauszufinden."""
     return _system_prompt_base(fence, analyse) + FOLDER_RULE + (
-        NET_RULE + (WEB_RULE if WEB else "") if NET else NO_NET_RULE) + _start_regel()
+        NET_RULE + (WEB_RULE if WEB else "") if NET else NO_NET_RULE) + _start_regel() + (
+        ASK_RULE if _fragbar() else "")
 
 
 def _start_regel():
@@ -6720,6 +6784,9 @@ def _run_task(messages, model):
     EXPLORED = False
     HAS_CODE = None
     PLAN_POINTS.clear()
+    FRAGEN.clear()
+    OFFENE_FRAGEN.clear()
+    annahmen_erinnert = False
     # Aufgaben-lokalen Zustand zuruecksetzen: im interaktiven Modus galten
     # READ_FILES & Co. bisher fuer die GANZE Sitzung — eine in Aufgabe 1
     # gelesene Datei durfte in Aufgabe 5 noch blind ueberschrieben werden,
@@ -7352,6 +7419,7 @@ def _run_task(messages, model):
                     pass
             summary = action.get("summary", "Fertig.")
             print(f"\n{C.GREEN}{C.BOLD}✓ {summary}{C.RESET}")
+            _zeige_annahmen(action)
             if TOOL_MODE == "native":
                 _append_obs(messages, "FINISH AKZEPTIERT: " + summary, pending_actions)
             _save_transcript(messages)
@@ -7458,6 +7526,9 @@ def _run_task(messages, model):
         # curl-Test ist dann der Vordergrund-run).
         if name == "run" and ok and result.startswith("exit=0"):
             RAN_SINCE_WRITE = True
+            if TOUCHED and not annahmen_erinnert:
+                annahmen_erinnert = True
+                result += ASSUME_HINT
             if check_finish_pending:
                 # Finish-Wiedervorlage: ohne diesen Anstoss verlor das Modell
                 # nach der Check-Zurueckweisung den Faden (real beobachtet:

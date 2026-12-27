@@ -89,20 +89,24 @@ function klasseVon(z) {
   if (/^(gesendet: |\d+ Tokens generiert|\(auto-yes\)|Σ )/.test(z)) return 'z-technik';
   if (/^✓/.test(z)) return 'z-gut';
   if (/^✗/.test(z)) return 'z-schlecht';
-  if (/^⚠/.test(z)) return 'z-warn';
+  if (/^(⚠|Das habe ich angenommen)/.test(z)) return 'z-warn';
+  if (/^(» Rueckfrage:|   \d\) |\(ohne Antwort bis )/.test(z)) return 'z-technik';   // steht schon als Frage da
   if (/^»/.test(z)) return 'z-tat';
   return '';
 }
 function amEnde() { const v = $('verlauf'); return v.scrollHeight - v.scrollTop - v.clientHeight < 80; }
-function fuegeText(text, ziel) {
+const zeitpunkt = sek => { const d = new Date(sek * 1000); return `${d.toLocaleDateString('de-DE', { day: '2-digit', month: '2-digit', year: 'numeric' })} ${d.toLocaleTimeString('de-DE')}`; };
+function fuegeText(text, ziel, sek) {
   const teile = (rest + text).split('\n'), offeneZeile = $('verlauf').querySelector('.unfertig') || ziel.querySelector('.unfertig');
   if (offeneZeile) offeneZeile.remove();
   rest = teile.pop();
+  // Laeufe, die vor der Zeitangabe gestartet sind, bekommen sie aus der Mitschrift.
+  const schritt = t => { t = t.replace(/─+/g, '').trim(); return t.includes(' · ') || !sek ? t : t.replace(/^Schritt \d+/, x => `${x} · ${zeitpunkt(sek)}`); };
   const zeile = (t, unfertig) => {
     t = t.replace(/^.*\r(?!$)/, '').replace(/\r$/, '');
     const k = klasseVon(t), vor = ziel.lastElementChild;
     if (!t && (!vor || vor.classList.contains('leerzeile') || vor.classList.contains('z-schritt'))) return;
-    const e = neu('div', `zeile ${k}${t ? '' : ' leerzeile'}${unfertig ? ' unfertig' : ''}`, k === 'z-schritt' ? t.replace(/─+/g, '').trim() : t);
+    const e = neu('div', `zeile ${k}${t ? '' : ' leerzeile'}${unfertig ? ' unfertig' : ''}`, k === 'z-schritt' ? schritt(t) : t);
     ziel.append(e);
   };
   teile.forEach(t => zeile(t));
@@ -119,7 +123,7 @@ function blase(text, wer, ich) { const b = neu('div', `blase${ich ? ' ich' : ''}
 function fuegeEreignisse(liste) {
   const v = $('verlauf'), unten = amEnde(), stueck = document.createDocumentFragment();
   for (const e of liste) {
-    if (e.art === 'text') { fuegeText(e.text, stueck); continue; }
+    if (e.art === 'text') { fuegeText(e.text, stueck, e.zeit); continue; }
     if (rest) { fuegeText('\n', stueck); }
     if (e.art === 'auftrag') stueck.append(blase(e.text, 'Auftrag', true));
     else if (e.art === 'nachricht') stueck.append(blase(e.text, 'Dein Hinweis', true));
@@ -153,6 +157,8 @@ function zeigeStand() {
   if (frage && frage.frage !== letzteFrage) {
     letzteFrage = frage.frage; $('frage-text').textContent = frage.text;
     document.querySelector('.frage-knoepfe').hidden = !knoepfe;
+    $('frage-wahl').replaceChildren(...(frage.wahl || []).map(w => { const k = neu('button', '', w); k.type = 'button'; k.onclick = () => antworte(w); return k; }));
+    $('frage-frist').textContent = frage.bis ? `Ohne Antwort bis ${wann(frage.bis)} entscheidet mc selbst.` : '';
     $('ja').textContent = frage.typ === 'plan' ? 'So umsetzen' : 'Erlauben';
   }
   $('text').placeholder = !s.lebt ? 'Hier weitermachen: nächster Auftrag' : !frage ? 'Zusatz zum laufenden Auftrag' : frage.typ === 'auftrag' ? 'Nächster Auftrag'

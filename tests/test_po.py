@@ -2,6 +2,8 @@ import os
 import sys
 from types import SimpleNamespace
 
+import pytest
+
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import po
 
@@ -19,7 +21,7 @@ def test_abnahmekriterien_gehen_an_mc(monkeypatch, tmp_path):
     monkeypatch.setattr("builtins.input", lambda prompt="": "")
     monkeypatch.setattr(sys, "argv", ["po.py", "--dir", str(tmp_path), "wunsch"])
     auftraege = []
-    monkeypatch.setattr(po, "_run_mc", lambda instruction, args, extra_mc_flags=(): auftraege.append(instruction))
+    monkeypatch.setattr(po, "_run_mc", lambda instruction, args, extra_mc_flags=(), **k: auftraege.append(instruction))
     po._main()
     assert "Baue X." in auftraege[0] and "1. X geht" in auftraege[0]
 
@@ -68,7 +70,7 @@ def _kette(monkeypatch, tmp_path, ergebnisse, **extra):
     """ergebnisse: je mc-Lauf (returncode, abgehakt?)."""
     laeufe = []
 
-    def lauf(instruction, args, extra_mc_flags=()):
+    def lauf(instruction, args, extra_mc_flags=(), umgebung=None):
         rc, fertig = ergebnisse[len(laeufe)]
         laeufe.append(instruction)
         if fertig:
@@ -108,7 +110,7 @@ def _mit_berichten(monkeypatch, tmp_path, berichte):
     (app / ".git").mkdir()
     bau, pruef = [], []
 
-    def lauf(instruction, args, extra_mc_flags=()):
+    def lauf(instruction, args, extra_mc_flags=(), umgebung=None):
         if "unabhaengige Abnahme fuer" in instruction:
             pruef.append((instruction, args))
             assert args.dir != str(app) and os.path.exists(os.path.join(args.dir, "app.py"))
@@ -157,3 +159,29 @@ def test_abnahme_ohne_bericht_gilt_nicht_als_bestanden(monkeypatch, tmp_path, ca
 def test_geringe_befunde_loesen_keine_nachbesserung_aus(monkeypatch, tmp_path):
     _, bau, _ = _mit_berichten(monkeypatch, tmp_path, [{"geprueft": ["a"], "befunde": [dict(_BEFUND, schwere="gering")]}])
     assert po.abnahme_schleife("w", _abnahme_args(tmp_path)) is True and not bau
+
+
+_SPEC = ('```decision\n{"type": "spec"}\n```\n```summary\nS\n```\n```assumptions\n- nur eine Person\n2. ohne Login\n```\n'
+         '```instruction\nBaue X.\n```\n```acceptance\n1. geht\n```')
+_FRAGE = '```decision\n{"type": "question"}\n```\n```question\nFuer wen?\n```\n```options\n1. Nur ich\n- Mehrere mit Login\n\n```'
+
+
+def test_frage_mit_vorschlaegen_und_annahmen_werden_gelesen(monkeypatch):
+    f = _refine(monkeypatch, _FRAGE)
+    assert f["question"] == "Fuer wen?" and f["options"] == ["Nur ich", "Mehrere mit Login"]
+    assert _refine(monkeypatch, _FRAGE.split("```options")[0])["options"] == []
+    assert _refine(monkeypatch, _SPEC)["assumptions"] == ["nur eine Person", "ohne Login"]
+    plan = _refine(monkeypatch, _plan("```assumptions\nA\n```", "```step-1\nBaue\n```assumptions\nfalsch\n```\n```"))
+    assert plan["assumptions"] == ["A"] and len(plan["steps"]) == 1
+
+
+@pytest.mark.parametrize("eingabe,erwartet", [("2", "Mehrere mit Login"), ("ganz anders", "ganz anders"), ("", po.SELBST_ENTSCHEIDEN), ("9", "9")])
+def test_antwort_auf_die_frage(monkeypatch, tmp_path, capsys, eingabe, erwartet):
+    antworten, gesendet, gebaut = [_FRAGE, _FRAGE, _SPEC], [], []
+    monkeypatch.setattr(po, "_call_llm", lambda m, *a, **k: gesendet.append(m[-1]["content"]) or antworten.pop(0))
+    monkeypatch.setattr("builtins.input", lambda p="": eingabe if p == "> " else "")
+    monkeypatch.setattr(po, "_run_mc", lambda i, *a, **k: gebaut.append(i))
+    monkeypatch.setattr(sys, "argv", ["po.py", "--dir", str(tmp_path), "wunsch"])
+    po._main()
+    assert gesendet == ["wunsch", erwartet, po.SELBST_ENTSCHEIDEN], "hoechstens eine Frage an den Nutzer"
+    assert "• ohne Login" in capsys.readouterr().out and "Baue X." in gebaut[0]

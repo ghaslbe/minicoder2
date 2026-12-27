@@ -39,14 +39,24 @@ into its own fenced block, NEVER as a JSON string value -- long text inside a
 JSON string is exactly the kind of escaping mistake small models make (a
 stray quote or newline breaks the whole JSON). Two possible shapes:
 
-Ask exactly ONE clarifying question -- ONLY if something is genuinely
-ambiguous or a real product decision is needed (not for details you could
-reasonably decide yourself):
+First check which decisions the wish leaves open: where would two sensible
+users want clearly DIFFERENT results (for one person or several with logins,
+what happens to existing data, how something is calculated, who may see
+what)? Name the most important one in your reasoning line.
+
+If guessing that decision wrong would make a large part of the result useless
+or affect existing data, and neither the wish nor the project context answers
+it, ask exactly ONE clarifying question with 2-3 suggested answers, the
+recommended one first (never for details you could reasonably decide
+yourself; the question must be understandable without the suggestions):
 ```decision
 {"type": "question"}
 ```
 ```question
 <the one specific question, German, plain text>
+```
+```options
+<suggested answers, German, short, ONE per line, no numbering>
 ```
 
 Otherwise, produce the actual work item(s). Bring real product/design ideas
@@ -62,6 +72,11 @@ If the work is ONE self-contained unit, finalize a single spec:
 ```
 ```summary
 <one short sentence for the user, German, plain text>
+```
+```assumptions
+<what YOU decided for the user although the wish left it open and they might
+want it different: up to 5 short German lines about behaviour, scope or data,
+not technical details; leave this block out if there is nothing>
 ```
 ```instruction
 <the full, self-contained, detailed task text for the coding agent, German,
@@ -93,6 +108,9 @@ step 1 actually left behind):
 ```summary
 <one short sentence for the user, German, plain text>
 ```
+```assumptions
+<as above>
+```
 ```step-1
 <full, self-contained instruction for step 1, German, plain text>
 ```
@@ -120,10 +138,19 @@ Rules:
 
 DECISION_RE = re.compile(r"```decision\s*(.*?)```", re.DOTALL)
 QUESTION_RE = re.compile(r"```question\s*\n?(.*?)```", re.DOTALL)
+OPTIONS_RE = re.compile(r"```options\s*\n?(.*?)```", re.DOTALL)
+ASSUMPTIONS_RE = re.compile(r"```assumptions\s*\n?(.*?)```", re.DOTALL)
 SUMMARY_RE = re.compile(r"```summary\s*\n?(.*?)```", re.DOTALL)
 INSTRUCTION_RE = re.compile(r"```instruction\s*\n?(.*?)```", re.DOTALL)
 ACCEPTANCE_RE = re.compile(r"```acceptance\s*\n?(.*?)```", re.DOTALL)
 STEP_HEAD_RE = re.compile(r"```step-(\d+)[ \t]*\n?")
+
+
+def _zeilen(muster, reply, hoechstens):
+    """Die Zeilen eines optionalen Blocks, ohne Aufzaehlungszeichen."""
+    m = muster.search(reply)
+    zeilen = [re.sub(r"^\s*(?:[-*•]|\d+[.)])\s+", "", z).strip() for z in (m.group(1).splitlines() if m else [])]
+    return [z for z in zeilen if z][:hoechstens]
 
 
 def _parse_steps(reply):
@@ -281,7 +308,7 @@ def refine(user_message, project_context, history, base_url, model, api_key, max
     'history' ist die bisherige [{role, content}, ...]-Liste (ohne
     System-Prompt, wird von vibelove zwischen Aufrufen gehalten).
     Gibt (decision, neue_history) zurueck, decision ist eines von:
-      {'type': 'question', 'question': str, 'raw': str}
+      {'type': 'question', 'question': str, 'options': [str, ...], 'raw': str}
       {'type': 'spec', 'summary': str, 'instruction': str, 'raw': str}
       {'type': 'plan', 'summary': str, 'steps': [{'num': int, 'instruction': str}, ...], 'raw': str}
       {'type': 'error', 'error': str, 'raw': str}
@@ -321,7 +348,8 @@ def refine(user_message, project_context, history, base_url, model, api_key, max
         if not qm:
             return {"type": "error", "error": "Kein ```question-Block gefunden.",
                     "raw": reply, "retryable": True}, history
-        return {"type": "question", "question": qm.group(1).strip(), "raw": reply}, history
+        return {"type": "question", "question": qm.group(1).strip(),
+                "options": _zeilen(OPTIONS_RE, reply, 4), "raw": reply}, history
 
     if decision_type == "spec":
         sm = SUMMARY_RE.search(reply)
@@ -335,7 +363,8 @@ def refine(user_message, project_context, history, base_url, model, api_key, max
                     "raw": reply, "retryable": True}, history
         return {"type": "spec", "summary": sm.group(1).strip(),
                 "instruction": im.group(1).strip(),
-                "acceptance": am.group(1).strip(), "raw": reply}, history
+                "acceptance": am.group(1).strip(),
+                "assumptions": _zeilen(ASSUMPTIONS_RE, reply, 6), "raw": reply}, history
 
     if decision_type == "plan":
         sm = SUMMARY_RE.search(reply)
@@ -362,7 +391,9 @@ def refine(user_message, project_context, history, base_url, model, api_key, max
                     + ("" if letzter_zu else ", der letzte Block ist nicht mit ``` geschlossen")
                     + ". Sende den ganzen Plan erneut, lueckenlos ab step-1.",
                     "raw": reply, "retryable": True}, history
-        return {"type": "plan", "summary": sm.group(1).strip(), "steps": steps, "raw": reply}, history
+        return {"type": "plan", "summary": sm.group(1).strip(), "steps": steps,
+                "assumptions": _zeilen(ASSUMPTIONS_RE, reply[:STEP_HEAD_RE.search(reply).start()], 6),
+                "raw": reply}, history
 
     return {"type": "error", "error": "Unbekannter Entscheidungstyp.",
             "raw": reply, "retryable": True}, history
@@ -610,7 +641,37 @@ def ensure_clean_worktree(project_dir):
         pass
 
 
-def _run_mc(instruction, args, extra_mc_flags=()):
+def _frage_nutzer(decision):
+    """Stellt die eine Rueckfrage. Liefert die Antwort fuer den Product Owner
+    oder None, wenn der Nutzer abbricht. Enter ueberlaesst ihm die Entscheidung."""
+    wahl = decision.get("options") or []
+    print(f"\n🧭 Product Owner: {decision['question']}")
+    for nr, w in enumerate(wahl, 1):
+        print(f"  {nr}) {w}")
+    print("(" + ("Nummer oder eigene Antwort" if wahl else "Antwort") + " · Enter = entscheide du · q = abbrechen)")
+    try:
+        antwort = input("> ").strip()
+    except EOFError:
+        antwort = ""
+    if antwort.lower() in ("q", "abbrechen"):
+        return None
+    if antwort.isdigit() and 1 <= int(antwort) <= len(wahl):
+        antwort = wahl[int(antwort) - 1]
+    return antwort or SELBST_ENTSCHEIDEN
+
+
+SELBST_ENTSCHEIDEN = "Entscheide du, was am sinnvollsten ist, und nenne es unter den Annahmen. Keine weitere Frage."
+
+
+def _zeige_annahmen(decision):
+    if decision.get("assumptions"):
+        print("Das nehme ich an (als Text eingeben, was anders sein soll):")
+        for a in decision["assumptions"]:
+            print(f"  • {a}")
+        print()
+
+
+def _run_mc(instruction, args, extra_mc_flags=(), umgebung=None):
     """Startet mc.py als Subprozess mit EINER Aufgabe -- gemeinsame Logik
     fuer den Einzel-Auftrag-Pfad (spec) und JEDEN Schritt der Ketten-
     Ausfuehrung (plan). Gibt den Returncode zurueck.
@@ -635,7 +696,7 @@ def _run_mc(instruction, args, extra_mc_flags=()):
     if args.yes:
         cmd.append("--yes")
     cmd.append(instruction)
-    env = os.environ.copy()
+    env = {**os.environ, **(umgebung or {})}
     if args.api_key:
         env["MC_API_KEY"] = args.api_key
     return subprocess.run(cmd, env=env).returncode
@@ -709,7 +770,8 @@ def abnahme(wunsch, args, vorher=()):
                        + "\n".join(map(_befund_text, vorher)) + "\n")
         auftrag = ABNAHME_AUFTRAG.format(wunsch=wunsch, port=_freier_port(), datei=ABNAHME_DATEI, vorher=hinweis)
         import argparse
-        _run_mc(auftrag, argparse.Namespace(**dict(vars(args), dir=kopie, check=False)))
+        # Die Abnahme urteilt allein: Rueckfragen waeren hier fehl am Platz.
+        _run_mc(auftrag, argparse.Namespace(**dict(vars(args), dir=kopie, check=False)), umgebung={"MC_ASK_TIMEOUT": "0"})
         return _lies_abnahme(os.path.join(kopie, ABNAHME_DATEI))
     finally:
         shutil.rmtree(basis, ignore_errors=True)
@@ -889,8 +951,11 @@ def _main():
         return
 
     gesagt = []         # alles, was der Nutzer woertlich wollte -- Massstab der Abnahme
+    fragen, stumm = 0, False
     while True:
-        gesagt.append(nachricht)
+        if not stumm:
+            gesagt.append(nachricht)
+        stumm = False
         decision, history = refine_retrying(nachricht, context, history,
                                              args.base_url, args.model, args.api_key)
         if decision["type"] == "error":
@@ -900,18 +965,19 @@ def _main():
                 print(decision["raw"])
             return
         if decision["type"] == "question":
-            print(f"\n🧭 Product Owner: {decision['question']}")
-            try:
-                nachricht = input("> ").strip()
-            except EOFError:
-                nachricht = ""
-            if not nachricht:
-                print("Abgebrochen (keine Antwort erhalten).")
+            fragen += 1
+            nachricht = _frage_nutzer(decision) if fragen == 1 else SELBST_ENTSCHEIDEN
+            if nachricht is None:
+                print("Abgebrochen.")
                 return
+            if nachricht != SELBST_ENTSCHEIDEN:       # sonst ist die Antwort fuer die Abnahme unverstaendlich
+                gesagt.append(f"Rueckfrage: {decision['question']}\nAntwort: {nachricht}")
+            stumm = True
             continue
 
         if decision["type"] == "plan":
             print(f"\n🧭 Product Owner: {decision['summary']}\n")
+            _zeige_annahmen(decision)
             print(f"--- Plan ({len(decision['steps'])} Schritte) ---")
             for s in decision["steps"]:
                 erste_zeile = s["instruction"].splitlines()[0] if s["instruction"] else "(leer)"
@@ -939,6 +1005,7 @@ def _main():
 
         # decision["type"] == "spec"
         print(f"\n🧭 Product Owner: {decision['summary']}\n")
+        _zeige_annahmen(decision)
         print("--- Auftragstext ---")
         print(decision["instruction"])
         print("---------------------")

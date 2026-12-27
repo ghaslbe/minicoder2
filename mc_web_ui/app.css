@@ -99,6 +99,10 @@ svg { width: 22px; height: 22px; fill: none; stroke: currentColor; stroke-width:
 
 .frage { padding: 12px 24px; background: var(--warn-soft); border-top: 1px solid var(--border); }
 .frage p { max-height: 30dvh; overflow-y: auto; font-weight: 600; white-space: pre-wrap; overflow-wrap: anywhere; }
+.frage .leise { margin-top: 8px; font-weight: 400; }
+.frage-wahl { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 8px; }
+.frage-wahl button { min-height: 44px; height: auto; padding: 8px 16px; text-align: left; white-space: normal; }
+.frage-wahl:empty, .frage .leise:empty { display: none; }
 .frage-knoepfe { display: flex; gap: 8px; margin-top: 8px; }
 .eingabe { display: flex; align-items: flex-end; gap: 8px; padding: 12px 24px max(12px, env(safe-area-inset-bottom)); border-top: 1px solid var(--border); }
 .eingabe > button { flex: none; }

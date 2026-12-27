@@ -5,6 +5,9 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="color-scheme" content="light dark">
 <title>mc</title>
+<link rel="icon" href="/icon.png" sizes="180x180" type="image/png">
+<link rel="icon" href="/icon.svg" sizes="any" type="image/svg+xml">
+<link rel="apple-touch-icon" href="/icon.png">
 <link rel="stylesheet" href="/app.css">
 </head>
 <body>
@@ -63,6 +66,8 @@
       <button id="nach-unten" class="nach-unten" hidden>Zum Neuesten</button>
       <div id="frage" class="frage" hidden>
         <p id="frage-text"></p>
+        <div id="frage-wahl" class="frage-wahl"></div>
+        <p id="frage-frist" class="leise"></p>
         <div class="frage-knoepfe">
           <button id="ja" class="haupt">Erlauben</button>
           <button id="nein">Ablehnen</button>
@@ -94,7 +99,7 @@
     <textarea id="n-auftrag" rows="5" required></textarea>
     <div class="mitgeben"><button type="button" id="n-anhang">Dateien mitgeben</button><span class="leise">CSV, Excel, PDF, Bilder, alles geht</span></div>
     <div id="n-anhaenge" class="anhaenge" hidden></div>
-    <label class="wahl"><input type="checkbox" id="n-auto"> <span>Selbstständig arbeiten<small>Ohne Haken fragt mc vor jeder Änderung und jedem Kommando.</small></span></label>
+    <label class="wahl"><input type="checkbox" id="n-auto"> <span>Selbstständig arbeiten<small>Du musst nicht jede Änderung erlauben. Echte Rückfragen stellt mc trotzdem.</small></span></label>
     <p id="n-fehler" class="fehler" role="alert"></p>
     <div class="dialog-knoepfe"><button type="button" id="n-zu">Abbrechen</button><button class="haupt" id="n-los">Starten</button></div>
   </form>

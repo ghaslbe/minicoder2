@@ -37,7 +37,8 @@ import mc_start
 
 HIER = os.path.dirname(os.path.abspath(__file__))
 OBERFLAECHE = {"/": ("index.html", "text/html"), "/app.css": ("app.css", "text/css"),
-               "/app.js": ("app.js", "text/javascript")}
+               "/app.js": ("app.js", "text/javascript"), "/icon.svg": ("icon.svg", "image/svg+xml"),
+               "/icon.png": ("icon.png", "image/png"), "/favicon.ico": ("icon.png", "image/png")}
 ANMELDUNG_GILT = 30 * 86400
 MAX_POST = 400_000
 MAX_AUFTRAG = 100_000
@@ -572,7 +573,7 @@ class Anfrage(http.server.BaseHTTPRequestHandler):
         if teile.path in OBERFLAECHE:
             datei, art = OBERFLAECHE[teile.path]
             with open(os.path.join(HIER, "mc_web_ui", datei), "rb") as f:
-                return self._sende(200, f.read(), art + "; charset=utf-8")
+                return self._sende(200, f.read(), art if art == "image/png" else art + "; charset=utf-8")
         if not teile.path.startswith("/api/"):
             return self._fehler(404, "Gibt es nicht.")
         if not self._angemeldet():
