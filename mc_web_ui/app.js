@@ -76,7 +76,22 @@ function zeigeListe() {
   liste.scrollTop = stelle;
   const warten = sitzungen.filter(s => s.lebt && s.stand.stand === 'wartet' && s.stand.typ !== 'auftrag').length;
   document.title = warten ? `(${warten}) mc wartet auf dich` : 'mc';
+  wartende = warten; zeigeKlappe();
 }
+/* Eingeklappt sieht man nicht, dass ein Lauf wartet: dann steht die Zahl am Knopf. */
+let wartende = 0;
+function zeigeKlappe() {
+  const zu = $('app').classList.contains('schmal'), k = $('klappe'), zahl = zu && wartende;
+  k.title = zu ? 'Liste ausklappen' : 'Liste einklappen'; k.setAttribute('aria-expanded', String(!zu));
+  k.setAttribute('aria-label', 'Liste der Läufe' + (zahl ? `, ${zahl} ${zahl === 1 ? 'wartet' : 'warten'} auf dich` : ''));
+  $('wartend').hidden = !zahl; $('wartend').textContent = zahl || '';
+}
+$('klappe').onclick = () => {
+  const unten = amEnde(), zu = $('app').classList.toggle('schmal');
+  localStorage.setItem('mc-liste', zu ? 'zu' : 'auf'); zeigeKlappe(); wachse();
+  if (unten) $('verlauf').scrollTop = $('verlauf').scrollHeight;
+};
+$('app').classList.toggle('schmal', localStorage.getItem('mc-liste') === 'zu');
 async function ladeListe() {
   clearTimeout(listenUhr);
   try { sitzungen = (await hole('/api/uebersicht')).sitzungen; zeigeListe(); } catch (f) { if (f.code === 401) return; }

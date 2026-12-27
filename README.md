@@ -1343,6 +1343,9 @@ Schritt), pausieren, stoppen, neue Aufträge starten sowie Bildschirmfotos und
 Änderungen ansehen. Wird `mc_web.py` beendet, laufen die Sitzungen weiter.
 Modell und Endpunkt kommen wie immer aus `~/.mc.json` oder den Umgebungsvariablen.
 
+Die Liste links lässt sich mit dem Knopf oben links einklappen, der Browser merkt
+sich das. Eingeklappt zeigt eine Zahl am Knopf, wie viele Läufe auf dich warten.
+
 **Arbeitsverzeichnis und App-Start.** Bei einem neuen Auftrag wählst du den
 Ordner innerhalb von `--ordner` (mehrfach angebbar) aus oder legst einen
 Unterordner an, z.B. `./tetris`. Ist mc fertig, erscheint **App starten**:

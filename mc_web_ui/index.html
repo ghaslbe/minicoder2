@@ -25,8 +25,12 @@
 <div id="app" class="app" hidden>
   <aside class="leiste">
     <header>
+      <button id="klappe" class="still" aria-controls="liste" aria-expanded="true" aria-label="Liste der Läufe" title="Liste einklappen">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3.5" y="4.5" width="17" height="15" rx="2.5"/><path d="M9.5 4.5v15"/></svg>
+        <span id="wartend" class="marke" hidden></span>
+      </button>
       <h1>mc</h1>
-      <button id="neu" class="haupt">Neuer Auftrag</button>
+      <button id="neu" class="haupt" aria-label="Neuer Auftrag" title="Neuer Auftrag"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg><span>Neuer Auftrag</span></button>
     </header>
     <nav id="liste" aria-label="Sitzungen"></nav>
     <footer><button id="zur-statistik" class="still">Statistik</button><button id="abmelden" class="still">Abmelden</button></footer>
@@ -34,7 +38,7 @@
 
   <section class="blatt" aria-live="off">
     <div id="leer" class="leer">
-      <p>Wähle links einen Lauf aus oder gib einen neuen Auftrag.</p>
+      <p>Wähle einen Lauf aus der Liste oder gib einen neuen Auftrag.</p>
       <p class="leise">Auch Läufe, die du im Terminal startest, erscheinen hier.</p>
     </div>
     <div id="statistik" class="statistik" hidden>
