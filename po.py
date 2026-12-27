@@ -145,6 +145,23 @@ def _parse_steps(reply):
     return out, zu
 
 
+def _konfiguration():
+    """~/.mc.json und die mc.json des Projekts, genau wie bei mc.py. Header
+    gehen ueber MC_HEADERS weiter: so gelten sie hier und im gestarteten mc.py."""
+    try:
+        import mc_konf
+    except ImportError:
+        return {}
+    import sys
+    konf, meldungen, _ = mc_konf.fuer_programm(mc_konf.global_lesen(), sys.argv[1:])
+    for meldung in meldungen:
+        print(f"⚠ {meldung}")
+    kopf = konf.get("headers")
+    if kopf and not os.environ.get("MC_HEADERS"):
+        os.environ["MC_HEADERS"] = "\n".join(f"{k}: {v}" for k, v in kopf.items()) if isinstance(kopf, dict) else str(kopf)
+    return konf
+
+
 def _extra_headers():
     """Zusaetzliche HTTP-Header aus MC_HEADERS ('Name: Wert', getrennt durch
     ';' oder Zeilenumbruch) -- dieselbe Env-Var wie mc.py's eigene
@@ -830,9 +847,10 @@ def _main():
                      "einzelner, frischer mc.py-Laeufe, einer je Schritt.")
     ap.add_argument("wunsch", nargs="*", help="Erster Wunsch (ohne Angabe: interaktive Nachfrage)")
     ap.add_argument("--dir", default=".", help="Projektverzeichnis (Kontext + wird an mc.py weitergereicht)")
-    ap.add_argument("--base-url", default=os.environ.get("MC_BASE_URL", "http://localhost:1234/v1"))
-    ap.add_argument("--model", default=os.environ.get("MC_MODEL", "gemma-4-26b-a4b-it@mxfp4"))
-    ap.add_argument("--api-key", default=os.environ.get("MC_API_KEY", ""))
+    konf = _konfiguration()
+    ap.add_argument("--base-url", default=os.environ.get("MC_BASE_URL") or konf.get("base_url") or "http://localhost:1234/v1")
+    ap.add_argument("--model", default=os.environ.get("MC_MODEL") or konf.get("model") or "gemma-4-26b-a4b-it@mxfp4")
+    ap.add_argument("--api-key", default=os.environ.get("MC_API_KEY") or konf.get("api_key") or "")
     ap.add_argument("--no-run", action="store_true",
                      help="mc.py NICHT automatisch starten -- nur die fertige Aufgabe/den Plan ausgeben")
     ap.add_argument("--check", action="store_true", help="an mc.py durchgereicht (--check)")

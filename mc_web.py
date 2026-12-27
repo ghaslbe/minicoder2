@@ -31,6 +31,7 @@ import time
 import unicodedata
 from urllib.parse import parse_qs, urlsplit
 
+import mc_konf
 import mc_sitzung
 import mc_start
 
@@ -57,7 +58,7 @@ def _streuwert(passwort, salz):
 def setze_passwort(passwort):
     os.makedirs(os.path.dirname(einstellungen_pfad()), mode=0o700, exist_ok=True)
     salz = secrets.token_hex(16)
-    mc_sitzung.schreibe_json(einstellungen_pfad(), {"salz": salz, "passwort": _streuwert(passwort, salz)})
+    mc_sitzung.schreibe_json(einstellungen_pfad(), {**mc_sitzung.lies_json(einstellungen_pfad()), "salz": salz, "passwort": _streuwert(passwort, salz)})
 
 
 def passwort_stimmt(passwort):
@@ -317,7 +318,7 @@ def starte_lauf(pfad, auftrag, auto, app=False):
     os.makedirs(mc_sitzung.ordner(), mode=0o700, exist_ok=True)
     ausgabe = os.path.join(mc_sitzung.ordner(), f".start-{kennung}.log")
     befehl = [sys.executable, "-u", os.path.join(HIER, "mc.py"), "--dir", pfad] + (["--start", "--yes"] if app else ["--yes"] if auto else [])
-    umgebung = {**os.environ, "MC_FERN": kennung, "MC_FERN_AUFTRAG": auftrag, "MC_SITZUNG": "1"}
+    umgebung = {**mc_konf.umgebung_fuer(pfad, os.environ), "MC_FERN": kennung, "MC_FERN_AUFTRAG": auftrag, "MC_SITZUNG": "1"}
     with open(os.open(ausgabe, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w") as f:
         prozess = subprocess.Popen(befehl, stdin=subprocess.DEVNULL, stdout=f, stderr=subprocess.STDOUT,
                                    env=umgebung, start_new_session=True)
@@ -584,6 +585,11 @@ class Anfrage(http.server.BaseHTTPRequestHandler):
                                    "startbar": self.server.projekte.startbar(ort), "max_mb": self.server.max_mb})
             except (ValueError, OSError) as e:
                 return self._fehler(400, str(e) if isinstance(e, ValueError) else "Dieser Ordner ist nicht lesbar.")
+        if teile.path == "/api/konf":
+            ort = parse_qs(teile.query).get("ort", [""])[0]
+            if not self.server.projekte.startbar(ort):
+                return self._fehler(400, "Bitte zuerst einen Projektordner auswaehlen.")
+            return self._json(self._konf(self.server.projekte.pfad(ort)))
         m = re.fullmatch(r"/api/s/([0-9a-f-]+)/(verlauf|aenderungen|app|bild/(\d{1,6})\.png)", teile.path)
         pfad = sitzung_pfad(m.group(1)) if m else ""
         if not pfad:
@@ -602,6 +608,22 @@ class Anfrage(http.server.BaseHTTPRequestHandler):
             except (OSError, subprocess.SubprocessError):
                 return self._fehler(500, "Der Vergleich mit Git ist fehlgeschlagen.")
         return self._verlauf(pfad, parse_qs(teile.query))
+
+    def _konf(self, pfad):
+        """Die Einstellungen eines Projekts; geheime Werte verlassen den Rechner nicht."""
+        werte, meldungen = mc_konf.lies(pfad)
+        allgemein, felder = mc_konf.global_lesen(), []
+        for name, f in mc_konf.FELDER.items():
+            if f.art == "kopf":
+                continue
+            erbt = os.environ.get(f.umgebung) or allgemein.get(name)
+            if isinstance(erbt, bool) or (f.art == "janein" and erbt is not None):
+                erbt = "an" if str(erbt).lower() in mc_konf.JA else "aus"
+            felder.append({"schluessel": name, "name": f.name, "hilfe": f.hilfe, "art": f.art, "wahl": f.wahl, "haupt": f.haupt,
+                           "geheim": f.geheim, "gesetzt": name in werte, "wert": None if f.geheim else werte.get(name),
+                           "standard": ("gesetzt" if erbt else "") if f.geheim else str(erbt if erbt is not None else f.standard)})
+        offen = [] if mc_konf.vertraut(pfad, werte) else [mc_konf.FELDER[k].name or k for k in mc_konf.heikle(werte)]
+        return {"felder": felder, "meldungen": meldungen, "unbestaetigt": offen}
 
     def _app(self, pfad):
         """Was sich im Projekt dieser Sitzung starten laesst und was davon laeuft."""
@@ -669,6 +691,15 @@ class Anfrage(http.server.BaseHTTPRequestHandler):
                 return self._json({"ort": self.server.projekte.neu(str(daten.get("ort") or ""), str(daten.get("neu") or ""))})
             except (ValueError, OSError) as e:
                 return self._fehler(400, str(e))
+        if self.path == "/api/konf":
+            ort, werte = str(daten.get("ort") or ""), daten.get("werte")
+            if not self.server.projekte.startbar(ort) or not isinstance(werte, dict):
+                return self._fehler(400, "Bitte zuerst einen Projektordner auswaehlen.")
+            try:
+                mc_konf.aendere(self.server.projekte.pfad(ort), dict(werte))
+            except (ValueError, OSError) as e:
+                return self._fehler(400, str(e))
+            return self._json({"ok": True})
         if self.path == "/api/start":
             return self._start(daten)
         m = re.fullmatch(r"/api/s/([0-9a-f-]+)/(senden|app)", self.path)
@@ -763,16 +794,35 @@ class Server(http.server.ThreadingHTTPServer):
         self.apps = apps or Apps([adresse[0]], self.server_address[1], self.anmeldungen, self.namen)
 
 
+def eigene_adressen():
+    """Die Adressen dieses Rechners im Netz, fuer die Anzeige beim Start."""
+    gefunden = []
+    try:
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+            s.connect(("192.0.2.1", 9))          # sendet nichts, waehlt nur die Netzwerkkarte
+            gefunden.append(s.getsockname()[0])
+    except OSError:
+        pass
+    try:
+        gefunden += [i[4][0] for i in socket.getaddrinfo(socket.gethostname(), None, socket.AF_INET)]
+    except OSError:
+        pass
+    return [a for a in dict.fromkeys(gefunden) if not a.startswith("127.")]
+
+
 def main():
     ap = argparse.ArgumentParser(description="Weboberflaeche fuer laufende mc.py-Sitzungen")
     ap.add_argument("--ordner", action="append", default=[],
                     help="Ordner, in dem Projekte gewaehlt und angelegt werden duerfen (mehrfach moeglich)")
     ap.add_argument("--projekt", action="append", default=[], help="einzelnes Projekt freigeben (mehrfach moeglich)")
     ap.add_argument("--host", action="append", default=[],
-                    help="zusaetzliche Adresse, z.B. die VPN-Adresse dieses Rechners (Standard: nur 127.0.0.1)")
-    ap.add_argument("--port", type=int, default=5080)      # 5060 und 5061 sperrt Chrome
+                    help="zusaetzliche Adresse, z.B. die VPN-Adresse dieses Rechners; 0.0.0.0 = ueberall im Netz "
+                         "(Standard: nur 127.0.0.1)")
+    ap.add_argument("--port", type=int, default=0, help="Standard: 5080")      # 5060 und 5061 sperrt Chrome
     ap.add_argument("--name", action="append", default=[], help="Rechnername, unter dem die Seite aufgerufen werden darf")
     ap.add_argument("--max-mb", type=int, default=500, help="groesste Datei beim Hochladen in MB (Standard: 500)")
+    ap.add_argument("--merken", action="store_true",
+                    help="Ordner, Projekte, Adressen, Port und Namen dieses Aufrufs als Standard speichern")
     ap.add_argument("--passwort", action="store_true", help="Passwort neu setzen und beenden")
     args = ap.parse_args()
     if mc_sitzung.fcntl is None:
@@ -784,6 +834,12 @@ def main():
         setze_passwort(eins)
         print("Passwort gespeichert. Ein laufendes mc_web.py bitte neu starten, damit alte Anmeldungen enden.")
         return
+    gemerkt = mc_sitzung.lies_json(einstellungen_pfad()).get("start") or {}
+    for name in ("ordner", "projekt", "host", "name", "port"):
+        if not getattr(args, name):
+            setattr(args, name, gemerkt.get(name) or getattr(args, name))
+    args.port = args.port or 5080
+    args.ordner, args.projekt = ([os.path.abspath(os.path.expanduser(p)) for p in liste] for liste in (args.ordner, args.projekt))
     for pfad in [*args.projekt, *args.ordner]:
         if not os.path.isdir(os.path.expanduser(pfad)):
             raise SystemExit(f"Diesen Ordner gibt es nicht: {pfad}")
@@ -791,17 +847,30 @@ def main():
         passwort = secrets.token_urlsafe(12)
         setze_passwort(passwort)
         print(f"Dein Passwort (wird nur jetzt gezeigt): {passwort}\nEigenes setzen: python3 mc_web.py --passwort\n")
+    if args.merken:
+        mc_sitzung.schreibe_json(einstellungen_pfad(), {**mc_sitzung.lies_json(einstellungen_pfad()), "start": {
+            n: getattr(args, n) for n in ("ordner", "projekt", "host", "name", "port")}})
+        print("Gemerkt: kuenftig genuegt python3 mc_web.py")
+    if not args.ordner and not args.projekt:
+        print("Hinweis: ohne --ordner kannst du nur zusehen und steuern, aber keine Auftraege starten.")
+    # Der eigene Rechnername ist unbedenklich, fremde Seiten koennen ihn nicht tragen.
+    rechner = socket.gethostname().removesuffix(".local").lower()
+    args.name = [*args.name, rechner, rechner + ".local"]
     projekte, anmeldungen = Projekte(args.projekt, args.ordner), Anmeldungen()
     server, hosts = [], list(dict.fromkeys(["127.0.0.1", *args.host]))
+    if "0.0.0.0" in hosts:
+        hosts = ["0.0.0.0", *(h for h in hosts if ":" in h)]      # schliesst alle IPv4-Adressen ein
     apps = Apps(hosts, args.port, anmeldungen, {n.lower() for n in args.name})
     for host in hosts:
         try:
             server.append(Server((host, args.port), projekte, args.name, anmeldungen, apps, args.max_mb))
         except OSError as e:
             raise SystemExit(f"{host}:{args.port} ist nicht nutzbar: {e}")
-        print(f"mc im Browser: http://{f'[{host}]' if ':' in host else host}:{args.port}")
+        for h in (["127.0.0.1", *eigene_adressen()] if host == "0.0.0.0" else [host]):
+            print(f"mc im Browser: http://{f'[{h}]' if ':' in h else h}:{args.port}")
     if args.host:
-        print("Achtung: im Netz erreichbar und unverschluesselt. Nur ueber ein VPN nutzen, nie direkt ins Internet stellen.")
+        print("Achtung: im Netz erreichbar und unverschluesselt. Nur in einem Netz oder VPN nutzen, dem du vertraust, "
+              "nie im Router fuers Internet freigeben.")
     for s in server[1:]:
         threading.Thread(target=s.serve_forever, daemon=True).start()
     try:

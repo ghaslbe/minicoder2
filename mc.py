@@ -109,6 +109,13 @@ def _load_config():
 
 
 CONFIG = _load_config()
+KONF_MELDUNGEN, KONF_AUS_PROJEKT = [], []
+try:
+    import mc_konf     # optional: Einstellungen je Projekt (mc.json)
+except ImportError:
+    mc_konf = None
+if mc_konf and __name__ == "__main__":
+    CONFIG, KONF_MELDUNGEN, KONF_AUS_PROJEKT = mc_konf.fuer_programm(CONFIG, sys.argv[1:])
 
 
 def _truthy(val):
@@ -2631,7 +2638,15 @@ def _project_path(path):
             raise ValueError("outside project")
     except (ValueError, OSError):
         raise PermissionError(f"ABGELEHNT: Pfad ausserhalb des Projekts: {path}") from None
+    if mc_konf and os.path.basename(resolved).lower() == mc_konf.DATEI and _konf_geheim(root) \
+            and os.path.dirname(resolved) == root:
+        raise PermissionError(f"ABGELEHNT: {mc_konf.DATEI} enthaelt Zugangsdaten des Nutzers und ist fuer dich tabu")
     return resolved
+
+
+def _konf_geheim(root):
+    """Zugangsdaten in der mc.json sollen nie im Verlauf des Modells landen."""
+    return bool(mc_konf) and mc_konf.hat_geheimes(root)
 
 
 def _project_path_error(*paths):
@@ -4200,6 +4215,8 @@ def _sandbox_profile(root, extra_read=()):
               '(allow file-read-data file-write* (regex #"^/private/var/folders/[^/]+/[^/]+/T/xcrun_db"))',
               # 'open'/'osascript' starten Programme ausserhalb dieser Regeln.
               '(deny process-exec (literal "/usr/bin/open") (literal "/usr/bin/osascript"))']
+    if _konf_geheim(root):
+        regeln.append(f"(deny file-read-data file-write* (literal {q(os.path.join(root, mc_konf.DATEI))}))")
     if not NET:
         regeln += ["(deny network-outbound)",
                    f'(allow network-outbound (remote ip "localhost:*") (subpath {q(root)}))']
@@ -6287,7 +6304,9 @@ def git_usable():
     rc, _ = _git("rev-parse", "--is-inside-work-tree")
     if rc != 0:
         return False, "kein Git-Repository"
-    rc, out = _git("status", "--porcelain")
+    # Die Einstellungen des Nutzers sind keine angefangene Arbeit: eine neue
+    # mc.json soll die Absicherung nicht abschalten (git_rollback verschont sie).
+    rc, out = _git("status", "--porcelain", "--", ".", ":(exclude)mc.json")
     if rc != 0:
         return False, "git status fehlgeschlagen"
     if out.strip():
@@ -6537,8 +6556,20 @@ def git_rollback():
     wiederhergestellt noch die neue entfernt)."""
     status_before = _git("status", "--porcelain")[1]
     n = len([line for line in status_before.splitlines() if line.strip()])
+    konf = os.path.join(_project_root(), "mc.json")
+    try:
+        with open(konf, "rb") as f:
+            inhalt = None if os.path.islink(konf) else f.read()
+    except OSError:
+        inhalt = None
     _git("reset", "--hard", "HEAD")
-    _git("clean", "-fd")
+    _git("clean", "-fd", "-e", "/mc.json")
+    if inhalt is not None:
+        with open(konf, "rb") as f:
+            gleich = f.read() == inhalt
+        if not gleich:
+            with open(konf, "wb") as f:
+                f.write(inhalt)
     print(f"{C.GREEN}Rollback: Arbeitsbaum vollstaendig auf HEAD zurueckgesetzt "
           f"({n} veraenderte(r) Pfad(e), inkl. per Shell verschobener/"
           f"geloeschter Dateien).{C.RESET}")
@@ -7740,6 +7771,9 @@ def main():
             raise SystemExit(f"{C.RED}--dir: {args.dir} nicht nutzbar: {e}{C.RESET}")
     PROJECT_ROOT = os.path.realpath(os.getcwd())
 
+    if args.debug_net or args.list_models:
+        for meldung in KONF_MELDUNGEN:
+            print(f"{C.YELLOW}⚠ {meldung}{C.RESET}", file=sys.stderr)
     if args.debug_net:
         debug_net()
         return
@@ -7779,6 +7813,11 @@ def main():
         signal.signal(signal.SIGTERM, lambda signum, frame: sys.exit(128 + signum))
         raise SystemExit(app_starten())
     banner(f"mc · Mini Coding Tool  ({args.model} @ {BASE_URL})")
+    if KONF_AUS_PROJEKT:
+        info(f"Aus {mc_konf.DATEI} dieses Projekts: {', '.join(KONF_AUS_PROJEKT)}")
+    warnung = mc_konf.schuetze_schluessel(PROJECT_ROOT) if mc_konf else ""
+    for meldung in KONF_MELDUNGEN + ([warnung] if warnung else []):
+        print(f"{C.YELLOW}⚠ {meldung}{C.RESET}")
     if AUTO_YES:
         print(f"{C.RED}Achtung: --yes aktiv, Aktionen werden ohne Rueckfrage ausgefuehrt.{C.RESET}")
     import atexit

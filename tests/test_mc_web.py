@@ -409,3 +409,45 @@ def test_mc_liest_binaerdateien_nicht_als_text(tmp_path, monkeypatch):
         assert ok and wort in text and "keine Textdatei" in text, name
     (tmp_path / "n.csv").write_bytes("a;ä\n".encode("latin-1"))
     assert "a;" in mc.do_read_file({"path": "n.csv"})[1]
+
+
+def test_einstellungen_je_ordner_ohne_schluessel_zu_verraten(web, heim, monkeypatch):
+    monkeypatch.setenv("MC_CONFIG", str(heim / "global.json"))
+    (heim / "global.json").write_text(json.dumps({"model": "ueberall", "api_key": "global-geheim"}))
+    ort = heim / "projekte" / "alpha"
+    assert web("/api/konf?ort=projekte/alpha")[0] == 401
+    keks = anmelden(web)
+    for schlecht in ("projekte", "projekte/..", "projekte/verweis"):
+        assert web("/api/konf?ort=" + schlecht, keks=keks)[0] == 400
+        assert web("/api/konf", {"ort": schlecht, "werte": {"model": "x"}}, keks=keks)[0] == 400
+    assert web("/api/konf", {"ort": "projekte/alpha", "werte": {"model": "m", "api_key": "projekt-geheim"}}, keks=keks)[0] == 200
+    d = web("/api/konf?ort=projekte/alpha", keks=keks)[1]
+    felder = {f["schluessel"]: f for f in d["felder"]}
+    assert felder["model"]["wert"] == "m" and felder["model"]["standard"] == "ueberall" and felder["api_key"]["gesetzt"]
+    assert "geheim" not in json.dumps(d).replace('"geheim": ', "") and not d["unbestaetigt"]
+    assert web("/api/konf", {"ort": "projekte/alpha", "werte": {"max_steps": "x"}}, keks=keks)[0] == 400
+    (ort / "mc.json").write_text(json.dumps({"web": True}))
+    assert web("/api/konf?ort=projekte/alpha", keks=keks)[1]["unbestaetigt"] == ["Fremde Webseiten öffnen"]
+
+
+def test_ueberall_im_netz_und_gemerkter_start(heim):
+    port = freier_port()
+    (heim / "projekte").mkdir()
+    befehl = [sys.executable, "-u", os.path.join(WURZEL, "mc_web.py")]
+    for zusatz in (["--host", "0.0.0.0", "--port", str(port), "--ordner", str(heim / "projekte"), "--merken"], []):
+        p = subprocess.Popen(befehl + zusatz, stdout=subprocess.PIPE, text=True, env=dict(os.environ))
+        try:
+            zeile = p.stdout.readline()
+            while "mc im Browser" not in zeile:
+                assert zeile, "Server ist nicht gestartet"
+                zeile = p.stdout.readline()
+            for adresse in ["127.0.0.1", *mc_web.eigene_adressen()[:1]]:
+                c = http.client.HTTPConnection(adresse, port, timeout=5)
+                c.request("GET", "/api/uebersicht")
+                assert c.getresponse().status == 401, adresse
+        finally:
+            p.terminate()
+            p.wait()
+    vorher = mc_sitzung.lies_json(mc_web.einstellungen_pfad())
+    mc_web.setze_passwort("ein neues Passwort")
+    assert mc_sitzung.lies_json(mc_web.einstellungen_pfad())["start"] == vorher["start"], "Passwortwechsel vergisst den Start"

@@ -524,7 +524,28 @@ Unterstützte Schlüssel: `base_url`, `model`, `api_key`, `headers` (Objekt oder
 String), `proxy`, `ca_bundle`, `check`, `fence`, `verbose`, `max_steps`,
 `keep_context`, `tool_mode`, `context_length`, `frequency_penalty`,
 `max_tokens_per_call`, `max_tokens_growth`, `finish_grace_steps`, `max_steps_growth`, `browser`, `net`, `sandbox`. Ein anderer Ort geht per `MC_CONFIG=<pfad>`. **Rangfolge
-überall: CLI-Flag > Env-Variable > Konfig-Datei > eingebauter Default.**
+überall: CLI-Flag > Env-Variable > `mc.json` im Projekt > Konfig-Datei > eingebauter Default.**
+`po.py` liest dieselben Dateien.
+
+### Einstellungen pro Projekt (`mc.json`)
+
+Liegt im Projektordner eine `mc.json`, gilt sie für dieses Projekt und geht der
+`~/.mc.json` vor. Format und Schlüssel sind gleich:
+
+```json
+{"model": "qwen4-coder", "max_steps": 80, "check": true, "net": false}
+```
+
+In `mc_web.py` bearbeitest du sie über **Einstellungen für diesen Ordner**.
+
+Eine `mc.json` kann mit einem fremden Projekt kommen oder vom Modell stammen.
+Deshalb gelten `base_url`, `api_key`, `headers`, `proxy`, `ca_bundle`, `browser`
+sowie das *Einschalten* von `net` und `web` und das *Abschalten* von `sandbox`
+erst nach deiner Bestätigung. `mc.py` fragt dafür einmal im Terminal und merkt
+sich genau diese Werte in `~/.mc/vertraut.json`; ohne Terminal werden sie mit
+einem Hinweis übergangen. Nennt ein Projekt einen eigenen Endpunkt, geht dein
+allgemeiner Schlüssel nicht dorthin. Steht ein Schlüssel in der `mc.json`,
+kommt sie in die `.gitignore`, und das Modell kann sie nicht lesen.
 
 ### Umgebungsvariablen
 
@@ -1524,7 +1545,8 @@ Läufe dieses Rechners, auch die im Terminal gestarteten.
 python3 mc_web.py --ordner ~/projekte
 ```
 
-Danach `http://127.0.0.1:5080` öffnen. Beim ersten Start wird einmalig ein
+Danach `http://127.0.0.1:5080` öffnen. Mit `--merken` werden Ordner, Adressen
+und Port gespeichert, künftig genügt dann `python3 mc_web.py`. Beim ersten Start wird einmalig ein
 Passwort angezeigt, ein eigenes setzt `python3 mc_web.py --passwort`.
 
 ![Ein Lauf wartet auf die Freigabe, eine Datei zu schreiben](docs/screenshots/mc-web.png)
@@ -1569,7 +1591,8 @@ Modell, wenn es Bilder versteht.
 
 **Vom Handy über ein VPN** (WireGuard, Tailscale …): zusätzlich die
 VPN-Adresse des Rechners angeben, z.B. `--host 10.8.0.1`. Beim Aufruf über einen
-Rechnernamen auch `--name mein-mac.example`.
+Rechnernamen auch `--name mein-mac.example`; der eigene Name (`mein-mac.local`)
+geht immer. `--host 0.0.0.0` macht die Seite im ganzen Netz erreichbar.
 
 **Zur Sicherheit:** Wer sich hier anmeldet, kann Kommandos auf dem Rechner
 freigeben. Deshalb gilt ohne `--host` nur der eigene Rechner, immer mit Passwort,
@@ -1613,6 +1636,7 @@ oder Kosten. Details im Haftungsausschluss in der `LICENSE`-Datei.
 | `mc_benchmark/abnahme.py` | Abnahme-Batterie für eine Benchmark-App (8 Kern- und 3 Validierungsfälle); nutzt ein projektlokales `.venv` oder `venv` |
 | `README.md`        | Diese Datei                                  |
 | `requirements.txt` | Abhängigkeiten (keine — nur Stdlib-Hinweis)  |
+| `mc_konf.py` | Einstellungen pro Projekt (`mc.json`) samt Bestätigung heikler Werte |
 | `mc_start.py` | Liest `mc-start.json` oder erkennt, wie ein Projekt gestartet wird (`mc.py --start`) |
 | `mc_web.py`, `mc_web_ui/`, `mc_sitzung.py` | Weboberfläche für laufende Sitzungen und das Mitschreiben dafür (optional, `mc.py` läuft auch ohne) |
 | `docs/screenshots/` | Bilder für diese README (Terminal-Sitzungen von `mc.py` und `po.py`, Vergleich mit und ohne Design-Skill) |

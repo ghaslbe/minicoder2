@@ -127,6 +127,13 @@ dialog h2 { font-size: 20px; margin-bottom: 8px; }
 .ordner-liste button { display: block; width: 100%; border: 0; border-radius: 0; background: none; text-align: left; font-weight: 400; overflow: hidden; text-overflow: ellipsis; }
 .ordner-liste button:hover { background: var(--surface-2); }
 .ordner-liste p { padding: 8px 16px; }
+.verweis { min-height: 32px; padding: 0; border: 0; background: none; color: var(--accent); }
+.verweis:hover { background: none; text-decoration: underline; }
+.warnung { margin-top: 12px; padding: 12px; border-radius: var(--r1); background: var(--warn-soft); font-size: 14px; }
+details { margin-top: 24px; }
+summary { min-height: 32px; font-weight: 600; font-size: 14px; cursor: pointer; }
+.feld small { display: block; margin-top: 4px; }
+.feld .loesche { display: flex; align-items: center; gap: 8px; margin-top: 8px; font-weight: 400; }
 .wahl { display: flex; gap: 12px; align-items: flex-start; }
 .wahl small { display: block; font-weight: 400; }
 .dialog-knoepfe { display: flex; justify-content: flex-end; gap: 8px; margin-top: 24px; }

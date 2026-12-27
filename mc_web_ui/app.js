@@ -316,11 +316,51 @@ async function zeigeOrdner(ziel) {
     $('n-fehler').textContent = f.message; return;
   }
   ort = d.ort; $('n-ort').textContent = ort ? ort.split('/').join(' / ') : 'Freigegebene Ordner';
-  $('n-hoch').disabled = !ort || (!ort.includes('/') && !d.mehrere); $('n-name').disabled = !ort;
+  $('n-hoch').disabled = !ort || (!ort.includes('/') && !d.mehrere); $('n-name').disabled = !ort; $('n-konf').hidden = !d.startbar;
   const liste = $('n-ordner'); liste.replaceChildren(); liste.scrollTop = 0;
   for (const name of d.ordner) { const k = neu('button', '', name); k.type = 'button'; k.onclick = () => zeigeOrdner(ort ? `${ort}/${name}` : name); liste.append(k); }
   if (!d.ordner.length) liste.append(neu('p', 'leise', ort ? 'Keine Unterordner' : 'Kein Ordner freigegeben. Starte mc_web.py mit --ordner.'));
 }
+/* Einstellungen je Ordner (mc.json) */
+function konfFeld(f) {
+  const d = neu('div', 'feld'), id = `k-${f.schluessel}`, l = neu('label', '', f.name); l.htmlFor = id;
+  let e;
+  if (f.art === 'janein' || f.art === 'wahl') {
+    e = neu('select'); const std = f.standard ? `Standard (${f.standard})` : 'Standard';
+    e.append(new Option(std, ''), ...(f.art === 'janein' ? [new Option('An', 'ja'), new Option('Aus', 'nein')] : f.wahl.map(w => new Option(w, w))));
+    e.value = f.gesetzt ? (f.art === 'janein' ? (f.wert ? 'ja' : 'nein') : f.wert) : '';
+  } else {
+    e = neu('input'); e.type = f.geheim ? 'password' : 'text'; e.autocomplete = f.geheim ? 'new-password' : 'off'; e.autocapitalize = 'none'; e.spellcheck = false;
+    if (f.art === 'zahl') e.inputMode = 'numeric';
+    e.value = f.gesetzt && !f.geheim ? String(f.wert) : '';
+    e.placeholder = f.geheim ? (f.gesetzt ? 'Gespeichert, leer lassen zum Behalten' : f.standard ? 'Wie überall' : 'Keiner') : f.standard ? `Standard: ${f.standard}` : 'Standard';
+  }
+  e.id = id; e.dataset.alt = e.value; d.append(l, e);
+  if (f.hilfe) d.append(neu('small', '', f.hilfe));
+  if (f.geheim && f.gesetzt) { const w = neu('label', 'loesche'), h = neu('input'); h.type = 'checkbox'; h.id = `${id}-weg`; w.append(h, document.createTextNode('Schlüssel entfernen')); d.append(w); }
+  return d;
+}
+let konf = null;
+$('n-konf').onclick = async () => {
+  try { konf = await hole(`/api/konf?ort=${encodeURIComponent(ort)}`); } catch (f) { $('n-fehler').textContent = f.message; return; }
+  konf.ort = ort; $('k-ort').textContent = ort.split('/').join(' / '); $('k-fehler').textContent = '';
+  const hinweise = [...konf.meldungen, ...(konf.unbestaetigt.length ? [`Noch nicht bestätigt und deshalb unwirksam: ${konf.unbestaetigt.join(', ')}. Mit Speichern bestätigst du sie.`] : [])];
+  $('k-hinweis').hidden = !hinweise.length; $('k-hinweis').textContent = hinweise.join(' ');
+  $('k-haupt').replaceChildren(...konf.felder.filter(f => f.haupt).map(konfFeld));
+  $('k-mehr').replaceChildren(...konf.felder.filter(f => !f.haupt).map(konfFeld));
+  document.querySelector('#konf-dialog details').open = konf.felder.some(f => !f.haupt && f.gesetzt);
+  $('konf-dialog').showModal(); $('konf-dialog').scrollTop = 0;
+};
+$('k-zu').onclick = () => $('konf-dialog').close();
+$('konf-form').onsubmit = async e => {
+  e.preventDefault(); $('k-fehler').textContent = ''; const werte = {};
+  for (const f of konf.felder) {
+    const feld = $(`k-${f.schluessel}`), wert = feld.value.trim();
+    if ($(`k-${f.schluessel}-weg`)?.checked) werte[f.schluessel] = null;
+    else if (f.geheim ? wert : wert !== feld.dataset.alt) werte[f.schluessel] = wert || null;
+  }
+  try { await hole('/api/konf', { ort: konf.ort, werte }); $('konf-dialog').close(); melde('Einstellungen gespeichert. Sie gelten ab dem nächsten Auftrag.'); } catch (f) { $('k-fehler').textContent = f.message; }
+};
 $('n-hoch').onclick = () => zeigeOrdner(ort.includes('/') ? ort.replace(/\/[^/]*$/, '') : '');
 $('neu').onclick = async () => {
   $('n-fehler').textContent = ''; $('neu-dialog').showModal();
