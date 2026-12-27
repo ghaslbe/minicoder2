@@ -1,0 +1,340 @@
+"""mc_sitzung.py -- macht einen laufenden mc.py-Lauf von aussen lesbar und steuerbar.
+
+Jeder Lauf bekommt einen Ordner unter ~/.mc/sitzungen/<id>/ (nur fuer den
+eigenen Benutzer lesbar):
+
+  meta.json        Projekt, Modell, Startzeit
+  lebt             gesperrt, solange der Lauf lebt (sicherer als eine PID)
+  stand.json       laeuft | wartet | pause | fertig | gestoppt, dazu die offene Frage
+  verlauf.jsonl    alles, was im Terminal steht, dazu Fragen, Antworten, Bilder
+  eingang/*.json   Nachrichten an den Lauf (Hinweis, Antwort, Pause, Stopp)
+  bilder/*.png     Bildschirmfotos aus browser_check
+
+Der Ordner ist die einzige Verbindung zu mc_web.py: faellt die Oberflaeche aus,
+laeuft mc.py unbeeindruckt weiter. Kommandos des Modells koennen hier nicht
+schreiben (Projektgrenze), es kann sich also nichts selbst freigeben.
+MC_SITZUNG=0 schaltet das Mitschreiben ab.
+"""
+import json
+import os
+import re
+import secrets
+import shutil
+import signal
+import threading
+import time
+
+try:
+    import fcntl
+except ImportError:      # Windows: Mitlesen geht nicht, mc.py laeuft normal
+    fcntl = None
+
+ANSI = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]|\x01|\x02")
+BEHALTEN = 60                      # so viele beendete Laeufe bleiben erhalten
+MAX_VERLAUF = 30_000_000           # Zeichen; danach wird nicht weiter mitgeschrieben
+ID_MUSTER = re.compile(r"^\d{8}-\d{6}-[0-9a-f]{6}$")
+
+
+def ordner():
+    return os.path.expanduser(os.environ.get("MC_SITZUNGEN") or "~/.mc/sitzungen")
+
+
+def neue_id():
+    return time.strftime("%Y%m%d-%H%M%S-") + secrets.token_hex(3)
+
+
+def schreibe_json(pfad, daten):
+    """Atomar: ein Leser sieht nie eine halbe Datei."""
+    neu = f"{pfad}.{secrets.token_hex(4)}.neu"
+    with open(os.open(neu, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w", encoding="utf-8") as f:
+        json.dump(daten, f, ensure_ascii=False)
+    os.replace(neu, pfad)
+
+
+def lies_json(pfad):
+    try:
+        with open(pfad, encoding="utf-8") as f:
+            daten = json.load(f)
+        return daten if isinstance(daten, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def lebt(pfad):
+    """True, solange der Lauf seine Sperre haelt."""
+    if fcntl is None:
+        return False
+    try:
+        with open(os.path.join(pfad, "lebt")) as f:
+            try:
+                fcntl.flock(f, fcntl.LOCK_SH | fcntl.LOCK_NB)
+            except OSError:
+                return True
+            return False
+    except OSError:
+        return False
+
+
+def sende(pfad, art, text="", frage=""):
+    """Legt eine Nachricht in den Eingang eines Laufs."""
+    name = f"{time.time_ns()}-{secrets.token_hex(3)}.json"
+    schreibe_json(os.path.join(pfad, "eingang", name), {"art": art, "text": text, "frage": frage})
+
+
+class _Antwort(Exception):
+    """Unterbricht input(), sobald die Antwort aus der Oberflaeche da ist."""
+
+
+class Sitzung:
+    def __init__(self, projekt, modell, auto, fern="", auftrag=""):
+        os.makedirs(ordner(), mode=0o700, exist_ok=True)
+        self.id = fern if ID_MUSTER.match(fern) else neue_id()
+        self.pfad = os.path.join(ordner(), self.id)
+        os.mkdir(self.pfad, 0o700)
+        for unter in ("eingang", "bilder"):
+            os.mkdir(os.path.join(self.pfad, unter), 0o700)
+        self.fern = fern = bool(fern)    # aus der Oberflaeche gestartet: kein Terminal da
+        self._schloss = threading.RLock()
+        self._puffer = ""
+        self._laenge = 0
+        self._hinweise = [auftrag] if auftrag.strip() else []
+        self._antworten = {}
+        self._frage = ""
+        self._wartet = False       # input() laeuft und darf unterbrochen werden
+        self._pause = False
+        self._stopp = False
+        self._stopp_neu = False
+        self._ende = False
+        self._bilder = 0
+        self._stand = "laeuft"
+        self._sperre = open(os.path.join(self.pfad, "lebt"), "w")
+        fcntl.flock(self._sperre, fcntl.LOCK_EX)
+        self._datei = open(os.open(os.path.join(self.pfad, "verlauf.jsonl"),
+                                   os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600), "a", encoding="utf-8")
+        schreibe_json(os.path.join(self.pfad, "meta.json"), {
+            "id": self.id, "projekt": projekt, "modell": modell, "auto": bool(auto),
+            "start": time.time(), "fern": fern, "pid": os.getpid()})
+        self._setze("laeuft")
+        try:
+            signal.signal(signal.SIGUSR1, self._signal)
+            self._signal_ok = True
+        except (ValueError, AttributeError):
+            self._signal_ok = False
+        self._faden = threading.Thread(target=self._wache, daemon=True)
+        self._faden.start()
+        _aufraeumen(self.id)
+
+    # ---- Mitschreiben ----
+    def text(self, daten):
+        with self._schloss:
+            self._puffer += ANSI.sub("", daten)
+            if len(self._puffer) > 4000:
+                self._leeren()
+
+    def _leeren(self):
+        with self._schloss:
+            if self._puffer:
+                stueck, self._puffer = self._puffer, ""
+                self._melde({"art": "text", "text": stueck})
+
+    def _melde(self, ereignis):
+        if self._laenge > MAX_VERLAUF and ereignis["art"] == "text":
+            return
+        zeile = json.dumps({**ereignis, "zeit": round(time.time(), 1)}, ensure_ascii=False) + "\n"
+        self._laenge += len(zeile)
+        try:
+            self._datei.write(zeile)
+            self._datei.flush()
+        except (OSError, ValueError):
+            pass                   # Mitschreiben darf den Lauf nie stoppen
+
+    def ereignis(self, art, **felder):
+        with self._schloss:
+            self._leeren()
+            self._melde({"art": art, **felder})
+
+    def bild(self, pfad, titel=""):
+        with self._schloss:
+            self._bilder += 1
+            name = f"{self._bilder}.png"
+        try:
+            shutil.copyfile(pfad, os.path.join(self.pfad, "bilder", name))
+        except OSError:
+            return
+        self.ereignis("bild", name=name, titel=titel)
+
+    def _setze(self, stand, **felder):
+        self._stand = stand
+        try:
+            schreibe_json(os.path.join(self.pfad, "stand.json"), {"stand": stand, "zeit": time.time(), **felder})
+        except OSError:
+            pass
+
+    # ---- Eingang ----
+    def _wache(self):
+        while not self._ende:
+            time.sleep(0.25)
+            self._leeren()
+            self._eingang()
+
+    def _eingang(self):
+        ort = os.path.join(self.pfad, "eingang")
+        try:
+            namen = sorted(n for n in os.listdir(ort) if n.endswith(".json"))
+        except OSError:
+            return
+        for name in namen:
+            post = lies_json(os.path.join(ort, name))
+            try:
+                os.unlink(os.path.join(ort, name))
+            except OSError:
+                continue
+            art, text = post.get("art"), str(post.get("text") or "")
+            with self._schloss:
+                if art == "hinweis" and text.strip():
+                    self._hinweise.append(text.strip())
+                    self.ereignis("nachricht", text=text.strip())
+                elif art == "antwort" and post.get("frage") and post["frage"] == self._frage:
+                    self._antworten[self._frage] = text
+                    if self._wartet and self._signal_ok:
+                        os.kill(os.getpid(), signal.SIGUSR1)
+                elif art == "pause":
+                    self._pause = True
+                elif art == "weiter":
+                    self._pause = False
+                elif art == "stopp":
+                    self._pause = False
+                    self._stopp = self._stopp_neu = True
+                    self.ereignis("info", text="Stopp angefordert")
+                    if self._signal_ok:
+                        os.kill(os.getpid(), signal.SIGUSR1)
+
+    def _signal(self, nummer, rahmen):
+        if self._stopp_neu:
+            # Wie Ctrl-C im Terminal. Nicht SIGINT selbst: das ist in Laeufen,
+            # die eine Shell im Hintergrund gestartet hat, oft abgeschaltet.
+            self._stopp_neu = False
+            raise KeyboardInterrupt
+        if self._wartet and self._frage in self._antworten:
+            self._wartet = False
+            raise _Antwort()
+
+    # ---- Stellen, an denen mc.py nachfragt ----
+    def eingabe(self, prompt, art, text=""):
+        """Wie input(), nur dass die Antwort auch aus der Oberflaeche kommen darf.
+        art: freigabe | frage | plan | auftrag."""
+        with self._schloss:
+            if art == "auftrag" and self._hinweise:
+                # Kam nach dem letzten Schritt noch etwas: gilt als naechster Auftrag.
+                return self.hinweise()
+            self._stopp = False
+            kennung = self._frage = secrets.token_hex(6)
+        klar = text or ANSI.sub("", prompt).strip()
+        self.ereignis("frage", frage=kennung, typ=art, text=klar)
+        self._setze("wartet", frage=kennung, typ=art, text=klar)
+        antwort = None
+        try:
+            if self.fern:
+                while kennung not in self._antworten:
+                    time.sleep(0.1)
+                    if art == "auftrag":
+                        with self._schloss:
+                            if self._hinweise:
+                                self._antworten[kennung] = self.hinweise()
+            else:
+                try:
+                    self._wartet = True
+                    if kennung in self._antworten:      # schneller als das Terminal
+                        raise _Antwort()
+                    antwort = input(prompt)
+                except _Antwort:
+                    print()
+                finally:
+                    self._wartet = False
+            with self._schloss:
+                antwort = self._antworten.pop(kennung, None) if antwort is None else antwort
+                antwort = antwort or ""
+            self.ereignis("antwort", frage=kennung, text=antwort)
+            return antwort
+        finally:
+            with self._schloss:
+                self._frage = ""
+                self._antworten.clear()
+            self._setze("laeuft")
+
+    def hinweise(self):
+        """Holt die seit dem letzten Mal eingetroffenen Hinweise ab."""
+        with self._schloss:
+            alle, self._hinweise = self._hinweise, []
+        return "\n\n".join(alle)
+
+    def hat_hinweise(self):
+        return bool(self._hinweise)
+
+    def zwischen_schritten(self):
+        """Haelt hier an, solange pausiert ist."""
+        if not self._pause:
+            return
+        self.ereignis("info", text="Pause")
+        self._setze("pause")
+        while self._pause:
+            time.sleep(0.2)
+        self.ereignis("info", text="Weiter")
+        self._setze("laeuft")
+
+    def titel(self, text):
+        meta = lies_json(os.path.join(self.pfad, "meta.json"))
+        if not meta.get("titel"):
+            schreibe_json(os.path.join(self.pfad, "meta.json"), {**meta, "titel": " ".join(text.split())[:200]})
+        self.ereignis("auftrag", text=text)
+
+    def gestoppt(self):
+        return self._stopp
+
+    def ende(self, ok=None):
+        if self._ende:
+            return
+        self._ende = True
+        self._leeren()
+        self._setze("gestoppt" if self._stopp else "fertig", ok=ok)
+        try:
+            self._sperre.close()
+        except OSError:
+            pass
+
+
+class Mitschrift:
+    """Haengt sich vor stdout/stderr und gibt alles auch an die Sitzung."""
+
+    def __init__(self, strom, sitzung):
+        self._strom, self._sitzung = strom, sitzung
+
+    def write(self, daten):
+        self._sitzung.text(daten)
+        return self._strom.write(daten)
+
+    def __getattr__(self, name):
+        return getattr(self._strom, name)
+
+
+def _aufraeumen(eigene):
+    """Entfernt die aeltesten beendeten Laeufe; nur Ordner mit unserem Namensmuster."""
+    try:
+        alle = sorted(n for n in os.listdir(ordner()) if ID_MUSTER.match(n) and n != eigene)
+    except OSError:
+        return
+    for name in alle[:-BEHALTEN]:
+        pfad = os.path.join(ordner(), name)
+        if not os.path.islink(pfad) and not lebt(pfad):
+            shutil.rmtree(pfad, ignore_errors=True)
+
+
+def starte(projekt, modell, auto):
+    """Liefert eine Sitzung oder None (abgeschaltet, nicht moeglich)."""
+    if fcntl is None or os.environ.get("MC_SITZUNG", "1").lower() in ("0", "false", "aus", "off", "no", "nein"):
+        return None
+    try:
+        return Sitzung(projekt, modell, auto, fern=os.environ.pop("MC_FERN", ""),
+                       auftrag=os.environ.pop("MC_FERN_AUFTRAG", ""))
+    except OSError:
+        return None

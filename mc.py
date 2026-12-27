@@ -66,6 +66,19 @@ try:
     import mc_terminal  # optionaler Terminal-Komfort (Slash-Kommandos, /skills)
 except ImportError:
     mc_terminal = None  # Ein-Datei-Betrieb: mc.py laeuft auch ohne das Modul
+try:
+    import mc_sitzung  # optional: Laeufe fuer mc_web.py lesbar und steuerbar machen
+except ImportError:
+    mc_sitzung = None
+SITZUNG = None
+
+
+def _eingabe(prompt, art, text=""):
+    """input(), das auch eine Antwort aus der Weboberflaeche annimmt."""
+    if SITZUNG:
+        return SITZUNG.eingabe(prompt, art, text)
+    return input(prompt)
+
 
 def _load_config():
     """Laedt eine optionale Konfig-Datei: ~/.mc.json (oder MC_CONFIG=<pfad>).
@@ -2571,7 +2584,7 @@ def confirm(prompt):
         print(f"{C.DIM}(auto-yes){C.RESET}")
         return True
     try:
-        ans = input(rl_prompt(f"{C.YELLOW}{prompt} [j/N/Text=Grund] {C.RESET}")).strip()
+        ans = _eingabe(rl_prompt(f"{C.YELLOW}{prompt} [j/N/Text=Grund] {C.RESET}"), "freigabe", prompt).strip()
     except EOFError:
         return False
     low = ans.lower()
@@ -3851,7 +3864,7 @@ def do_ask(args):
         print(f"{C.DIM}(--yes aktiv: ohne Rueckfrage fortfahren){C.RESET}")
         return True, "Auto-Modus (--yes): triff sinnvolle Annahmen und fahre ohne Rueckfrage fort."
     try:
-        ans = input(rl_prompt(f"{C.GREEN}{C.BOLD}deine Antwort> {C.RESET}")).strip()
+        ans = _eingabe(rl_prompt(f"{C.GREEN}{C.BOLD}deine Antwort> {C.RESET}"), "frage", question).strip()
     except EOFError:
         return True, ("Keine Eingabe moeglich (nicht-interaktiv): triff sinnvolle "
                       "Annahmen und fahre fort.")
@@ -5237,6 +5250,8 @@ def do_browser_check(args):
     if r.get("error"):
         return False, (f"BROWSER-CHECK {url}: {r['error']}. Laeuft der Server? Starte ihn "
                        'mit "background":true, pruefe mit curl und versuche es erneut.')
+    if SITZUNG and os.path.isfile(foto):
+        SITZUNG.bild(foto, r.get("title") or url)
     gespeichert = ""
     if ablage and os.path.isfile(foto):
         try:
@@ -5866,8 +5881,8 @@ def plan_phase(messages, model):
         CHECK_PLAN = (m.group(1) if m else plan).strip()[:1500]
     try:
         print()
-        fb = input(rl_prompt(f"{C.YELLOW}Plan ok? [Enter]=ja · Text=Aenderungswunsch · "
-                             f"n=abbrechen> {C.RESET}")).strip()
+        fb = _eingabe(rl_prompt(f"{C.YELLOW}Plan ok? [Enter]=ja · Text=Aenderungswunsch · "
+                                f"n=abbrechen> {C.RESET}"), "plan", "Plan so umsetzen?").strip()
     except EOFError:
         fb = ""
     if fb.lower() in ("n", "nein", "no", "q", "abbrechen"):
@@ -6583,6 +6598,12 @@ def _run_task(messages, model):
     while step < step_limit or (pending_actions and pending_ok):
         step += 1
         _save_transcript(messages)
+        if SITZUNG:
+            SITZUNG.zwischen_schritten()
+            if pending_actions and SITZUNG.hat_hinweise():
+                # Der Nutzer lenkt um: die uebrigen Aktionen derselben Antwort
+                # stammen von vor dem Hinweis und werden nicht mehr ausgefuehrt.
+                pending_ok = False
         if pending_actions and pending_ok:
             # Reale Beobachtung (mehrere Modelle unabhaengig voneinander,
             # v.a. Qwen-Familie): das Modell liefert oft MEHRERE Aktionen in
@@ -6617,6 +6638,15 @@ def _run_task(messages, model):
                 # bekommt gleich frisches Feedback und entscheidet neu.
                 pending_actions = []
             pending_ok = False
+            if SITZUNG and SITZUNG.hat_hinweise():
+                hinweis = SITZUNG.hinweise()
+                print(f"{C.CYAN}Hinweis des Nutzers uebernommen.{C.RESET}")
+                zusatz = ("[NACHRICHT DES NUTZERS waehrend des Laufs -- hat Vorrang vor deinem "
+                          "bisherigen Plan]\n" + hinweis)
+                if messages and messages[-1]["role"] in ("user", "tool"):
+                    messages[-1]["content"] += "\n\n" + zusatz
+                else:
+                    messages.append({"role": "user", "content": zusatz})
             # Schrittbudget-Hinweis: das Modell weiss sonst nicht, dass ihm die
             # Schritte ausgehen (real beobachtet: die eigentliche Arbeit war nach
             # 15 Schritten fertig, dann 35 Schritte Verifikations-Perfektionismus
@@ -7589,6 +7619,17 @@ def main():
         return
 
     _start_run_log()
+    global SITZUNG
+    SITZUNG = mc_sitzung.starte(PROJECT_ROOT, args.model, AUTO_YES) if mc_sitzung else None
+    if SITZUNG:
+        import atexit
+        for name in ("stdout", "stderr"):
+            strom = getattr(sys, name)
+            if isinstance(strom, _Tee):     # _Tee bleibt aussen (siehe _emit_diagnose)
+                strom._stream = mc_sitzung.Mitschrift(strom._stream, SITZUNG)
+            else:
+                setattr(sys, name, mc_sitzung.Mitschrift(strom, SITZUNG))
+        atexit.register(lambda: SITZUNG.ende(ok=CLEAN_FINISH))
     banner(f"mc · Mini Coding Tool  ({args.model} @ {BASE_URL})")
     if AUTO_YES:
         print(f"{C.RED}Achtung: --yes aktiv, Aktionen werden ohne Rueckfrage ausgefuehrt.{C.RESET}")
@@ -7754,9 +7795,21 @@ def main():
         if "a QUESTION" in zusatz:
             info("Frage-Weiche aktiv: nur lesen und antworten.")
         messages.append({"role": "user", "content": task_text + hints + zusatz})
-        if plan_mode and not plan_phase(messages, args.model):
-            return
-        result = run_task(messages, args.model)
+        if SITZUNG:
+            SITZUNG.titel(task_text)
+        try:
+            if plan_mode and not plan_phase(messages, args.model):
+                return
+            result = run_task(messages, args.model)
+            while SITZUNG and SITZUNG.hat_hinweise():
+                # Traf erst nach dem letzten Schritt ein -- nicht verlieren.
+                messages.append({"role": "user", "content": SITZUNG.hinweise()})
+                result = run_task(messages, args.model)
+        except KeyboardInterrupt:
+            if not (SITZUNG and SITZUNG.gestoppt()):
+                raise
+            print(f"\n{C.YELLOW}⚠ Lauf aus der Weboberflaeche gestoppt.{C.RESET}")
+            result = None
         after_run(result if isinstance(result, str) else "")
         if result is None:
             raise SystemExit(1)
@@ -7772,7 +7825,8 @@ def main():
     while True:
         try:
             print()
-            user = input(rl_prompt(f"{C.GREEN}{C.BOLD}du [{MODE}]> {C.RESET}")).strip()
+            user = _eingabe(rl_prompt(f"{C.GREEN}{C.BOLD}du [{MODE}]> {C.RESET}"), "auftrag",
+                            "Bereit fuer den naechsten Auftrag").strip()
         except (EOFError, KeyboardInterrupt):
             print()
             break
@@ -7916,6 +7970,8 @@ def main():
         if "a QUESTION" in zusatz:
             info("Frage-Weiche aktiv: nur lesen und antworten.")
         messages.append({"role": "user", "content": user + hints + zusatz})
+        if SITZUNG:
+            SITZUNG.titel(user)
         # Ctrl-C WAEHREND einer laufenden Aufgabe (Plan-Phase oder Agenten-
         # Schleife) soll NICHT gleich das ganze Terminal beenden -- nur den
         # aktuellen Vorgang abbrechen und zur Eingabe zurueckkehren. Ein

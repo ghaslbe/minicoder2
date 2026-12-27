@@ -1,0 +1,103 @@
+<!doctype html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="color-scheme" content="light dark">
+<title>mc</title>
+<link rel="stylesheet" href="/app.css">
+</head>
+<body>
+<main id="anmeldung" class="anmeldung" hidden>
+  <form id="anmelde-form">
+    <h1>mc</h1>
+    <p class="leise">Wer sich hier anmeldet, steuert Programme auf diesem Rechner.</p>
+    <label for="passwort">Passwort</label>
+    <input id="passwort" type="password" autocomplete="current-password" required>
+    <p id="anmelde-fehler" class="fehler" role="alert"></p>
+    <button class="haupt">Anmelden</button>
+  </form>
+</main>
+
+<div id="app" class="app" hidden>
+  <aside class="leiste">
+    <header>
+      <h1>mc</h1>
+      <button id="neu" class="haupt">Neuer Auftrag</button>
+    </header>
+    <nav id="liste" aria-label="Sitzungen"></nav>
+    <footer><button id="abmelden" class="still">Abmelden</button></footer>
+  </aside>
+
+  <section class="blatt" aria-live="off">
+    <div id="leer" class="leer">
+      <p>Wähle links einen Lauf aus oder gib einen neuen Auftrag.</p>
+      <p class="leise">Auch Läufe, die du im Terminal startest, erscheinen hier.</p>
+    </div>
+    <div id="lauf" class="lauf" hidden>
+      <header class="kopf">
+        <button id="zurueck" class="still nur-schmal" aria-label="Zurück zur Liste">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 5l-7 7 7 7"/></svg>
+        </button>
+        <div class="kopf-text">
+          <h2 id="titel"></h2>
+          <p id="unter" class="leise"></p>
+        </div>
+        <div class="kopf-knoepfe">
+          <button id="pause">Pause</button>
+          <button id="stopp" class="gefahr">Stopp</button>
+        </div>
+      </header>
+      <div class="reiter" role="tablist">
+        <button role="tab" id="r-verlauf" aria-selected="true">Verlauf</button>
+        <button role="tab" id="r-bilder" aria-selected="false">Bilder</button>
+        <button role="tab" id="r-diff" aria-selected="false">Änderungen</button>
+        <label class="schalter"><input type="checkbox" id="details"> Technik zeigen</label>
+      </div>
+      <div id="verlauf" class="rolle" tabindex="0"></div>
+      <div id="bilder" class="rolle bilder" hidden></div>
+      <div id="diff" class="rolle" hidden></div>
+      <button id="nach-unten" class="nach-unten" hidden>Zum Neuesten</button>
+      <div id="frage" class="frage" hidden>
+        <p id="frage-text"></p>
+        <div class="frage-knoepfe">
+          <button id="ja" class="haupt">Erlauben</button>
+          <button id="nein">Ablehnen</button>
+        </div>
+      </div>
+      <form id="eingabe" class="eingabe">
+        <label for="text" class="versteckt">Nachricht</label>
+        <textarea id="text" rows="1"></textarea>
+        <button class="haupt" id="senden">Senden</button>
+      </form>
+    </div>
+  </section>
+</div>
+
+<dialog id="neu-dialog">
+  <form id="neu-form">
+    <h2>Neuer Auftrag</h2>
+    <label for="n-projekt">Projekt</label>
+    <select id="n-projekt"></select>
+    <div id="n-name-feld" hidden>
+      <label for="n-name">Name des neuen Projekts</label>
+      <input id="n-name" autocomplete="off" maxlength="60">
+    </div>
+    <label for="n-auftrag">Was soll gebaut werden?</label>
+    <textarea id="n-auftrag" rows="5" required></textarea>
+    <label class="wahl"><input type="checkbox" id="n-auto"> <span>Selbstständig arbeiten<small>Ohne Haken fragt mc vor jeder Änderung und jedem Kommando.</small></span></label>
+    <p id="n-fehler" class="fehler" role="alert"></p>
+    <div class="dialog-knoepfe"><button type="button" id="n-zu">Abbrechen</button><button class="haupt" id="n-los">Starten</button></div>
+  </form>
+</dialog>
+<dialog id="stopp-dialog">
+  <form method="dialog">
+    <h2>Lauf stoppen?</h2>
+    <p>mc bricht sofort ab. Bereits geschriebene Dateien bleiben, wie sie sind.</p>
+    <div class="dialog-knoepfe"><button value="nein">Weiterlaufen lassen</button><button value="ja" class="gefahr">Stoppen</button></div>
+  </form>
+</dialog>
+<div id="toast" class="toast" role="status" hidden></div>
+<script src="/app.js"></script>
+</body>
+</html>

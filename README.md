@@ -206,6 +206,7 @@ danach selbst auf.
 | Neues Projekt, du hast nur einen Satz im Kopf | `python3 po.py` |
 | Du weißt genau, was gebaut werden soll | `python3 mc.py "…"` |
 | An einem Projekt weiterarbeiten, hin und her | `python3 mc.py` (interaktiv) |
+| Laufende Sitzungen im Browser oder am Handy steuern | `python3 mc_web.py` ([mehr](#mc_webpy--laufende-sitzungen-im-browser-steuern)) |
 | Lieber im Browser, mit Live-Vorschau | `python3 vibelove/server.py` |
 
 **`mc.py` interaktiv.** Ohne Aufgabe gestartet bleibt `mc.py` offen. Es meldet
@@ -541,6 +542,7 @@ String), `proxy`, `ca_bundle`, `check`, `fence`, `verbose`, `max_steps`,
 | `MC_MAX_STEPS_GROWTH` | `2` | Wird das Limit knapp und das Modell schreibt noch neue Änderungen, wächst es um je die Hälfte, höchstens bis zu diesem Faktor; `1` = nie |
 | `MC_FINISH_GRACE_STEPS` | `3`                 | Zugabe aufs Schrittlimit je Abschluss-Nachfrage (Check, Plan, Notizen, Diff-Review); `0` = keine |
 | `MC_BROWSER` | automatisch gefunden      | Pfad zum Browser für `browser_check`; `0` = Browser-Check aus |
+| `MC_SITZUNG` | `1`                    | `0` = Lauf nicht für `mc_web.py` unter `~/.mc/sitzungen` mitschreiben |
 | `MC_WEB` | `0`                        | `1` (oder `--web`) = `browser_check` darf auch fremde Webseiten öffnen |
 | `MC_VISION` | `auto`                    | Bildschirmfotos an das Modell mitgeben: `auto` = wenn der Server es als bildfähig ausweist, sonst `1`/`0` |
 | `MC_NET` | `1`                        | Internet für Kommandos des Modells; `0` (oder `--no-net`) = nur lokale Adressen |
@@ -1512,6 +1514,44 @@ Wichtige Optionen (siehe `python3 po.py --help` fuer alle):
 derselbe Dialog automatisch vor jedem Bauauftrag im Chat mit (Endpunkt
 `/refine`) — die Kommandozeile ist der Weg dahin ganz ohne vibelove.
 
+## mc_web.py — laufende Sitzungen im Browser steuern
+
+`mc_web.py` ist eine eigene kleine Oberfläche, die getrennt von `mc.py` läuft
+und nur die Python-Standardbibliothek braucht (macOS und Linux). Sie zeigt alle
+Läufe dieses Rechners, auch die im Terminal gestarteten.
+
+```bash
+python3 mc_web.py --ordner ~/projekte
+```
+
+Danach `http://127.0.0.1:5080` öffnen. Beim ersten Start wird einmalig ein
+Passwort angezeigt, ein eigenes setzt `python3 mc_web.py --passwort`.
+
+![Ein Lauf wartet auf die Freigabe, eine Datei zu schreiben](docs/screenshots/mc-web.png)
+
+Du kannst dort live mitlesen, Änderungen und Kommandos erlauben oder mit
+Begründung ablehnen, mitten im Lauf einen Hinweis geben (gilt ab dem nächsten
+Schritt), pausieren, stoppen, neue Aufträge starten sowie Bildschirmfotos und
+Änderungen ansehen. Wird `mc_web.py` beendet, laufen die Sitzungen weiter.
+Modell und Endpunkt kommen wie immer aus `~/.mc.json` oder den Umgebungsvariablen.
+
+**Vom Handy über ein VPN** (WireGuard, Tailscale …): zusätzlich die
+VPN-Adresse des Rechners angeben, z.B. `--host 10.8.0.1`. Beim Aufruf über einen
+Rechnernamen auch `--name mein-mac.example`.
+
+**Zur Sicherheit:** Wer sich hier anmeldet, kann Kommandos auf dem Rechner
+freigeben. Deshalb gilt ohne `--host` nur der eigene Rechner, immer mit Passwort,
+und startbar sind nur Projekte aus `--ordner` und `--projekt`. Die Verbindung
+selbst ist nicht verschlüsselt, das übernimmt das VPN: nie direkt ins Internet
+stellen. Unter macOS verhindert die Projektgrenze, dass Kommandos des Modells
+sich selbst etwas freigeben; ohne diese Durchsetzung (`sandbox-exec`) ist das
+nicht garantiert.
+
+`mc.py` legt dafür jeden Lauf unter `~/.mc/sitzungen` ab (nur für dich lesbar,
+die letzten 60 bleiben erhalten). `MC_SITZUNG=0` schaltet das ab. Rückfragen von
+`po.py` selbst erscheinen dort noch nicht, wohl aber die `mc.py`-Läufe, die es
+startet.
+
 ## Ideen für Erweiterungen
 
 - Diff-/Patch-basiertes Editieren statt kompletter Datei-Überschreibung
@@ -1540,6 +1580,7 @@ oder Kosten. Details im Haftungsausschluss in der `LICENSE`-Datei.
 | `mc_benchmark/abnahme.py` | Abnahme-Batterie für eine Benchmark-App (8 Kern- und 3 Validierungsfälle); nutzt ein projektlokales `.venv` oder `venv` |
 | `README.md`        | Diese Datei                                  |
 | `requirements.txt` | Abhängigkeiten (keine — nur Stdlib-Hinweis)  |
+| `mc_web.py`, `mc_web_ui/`, `mc_sitzung.py` | Weboberfläche für laufende Sitzungen und das Mitschreiben dafür (optional, `mc.py` läuft auch ohne) |
 | `docs/screenshots/` | Bilder für diese README (Terminal-Sitzungen von `mc.py` und `po.py`, Vergleich mit und ohne Design-Skill) |
 | `mc_skills/` | Mitgelieferte Skills, u. a. `design.md` (Gestaltungsauftrag) und `crud-personen.md` (Benchmark-Aufgabe) |
 | `LICENSE`          | MIT-Lizenz + Haftungsausschluss              |

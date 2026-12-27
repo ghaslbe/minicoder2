@@ -1,0 +1,270 @@
+'use strict';
+const $ = id => document.getElementById(id);
+const MAX_ZEILEN = 4000;
+let sitzungen = [], offen = '', lauf = null, abbruch = null, rest = '', letzteFrage = '', antwortet = '', listenUhr = 0;
+
+async function hole(weg, daten, signal) {
+  const wahl = daten === undefined ? { signal } : {
+    method: 'POST', signal, headers: { 'Content-Type': 'application/json', 'X-MC': '1' }, body: JSON.stringify(daten) };
+  let r;
+  try { r = await fetch(weg, wahl); } catch (e) {
+    if (e.name === 'AbortError') throw e;
+    throw new Error('Keine Verbindung zum Rechner.');
+  }
+  const antwort = await r.json().catch(() => ({}));
+  if (r.status === 401 && weg !== '/api/anmelden') zeigeAnmeldung();
+  if (!r.ok) { const f = new Error(antwort.fehler || 'Das hat nicht geklappt.'); f.code = r.status; throw f; }
+  return antwort;
+}
+function neu(art, klasse, text) {
+  const e = document.createElement(art);
+  if (klasse) e.className = klasse;
+  if (text !== undefined) e.textContent = text;
+  return e;
+}
+let toastUhr;
+function melde(text) {
+  $('toast').textContent = text; $('toast').hidden = false;
+  clearTimeout(toastUhr); toastUhr = setTimeout(() => { $('toast').hidden = true; }, 4000);
+}
+
+/* ---------- Anmeldung ---------- */
+function zeigeAnmeldung() {
+  clearTimeout(listenUhr); if (abbruch) abbruch.abort();
+  $('app').hidden = true; $('anmeldung').hidden = false; $('passwort').focus();
+}
+$('anmelde-form').onsubmit = async e => {
+  e.preventDefault(); $('anmelde-fehler').textContent = '';
+  try {
+    await hole('/api/anmelden', { passwort: $('passwort').value });
+    $('passwort').value = ''; beginne();
+  } catch (f) { $('anmelde-fehler').textContent = f.message; }
+};
+$('abmelden').onclick = async () => { try { await hole('/api/abmelden', {}); } catch { /* ohnehin weg */ } zeigeAnmeldung(); };
+
+/* ---------- Liste ---------- */
+function standText(s) {
+  const st = s.stand.stand;
+  if (st === 'wartet') return s.stand.typ === 'auftrag' ? ['bereit', ''] : ['wartet auf dich', 's-wartet'];
+  if (st === 'laeuft') return ['läuft', 's-laeuft'];
+  if (st === 'pause') return ['Pause', 's-wartet'];
+  if (st === 'fertig') return s.stand.ok === false ? ['beendet, unfertig', 's-schlecht'] : ['fertig', 's-gut'];
+  return st === 'gestoppt' ? ['gestoppt', ''] : ['abgebrochen', 's-schlecht'];
+}
+function wann(sek) {
+  const d = new Date(sek * 1000), heute = new Date().toDateString() === d.toDateString();
+  return d.toLocaleString('de-DE', heute ? { hour: '2-digit', minute: '2-digit' } : { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' });
+}
+function zeigeListe() {
+  const liste = $('liste'), stelle = liste.scrollTop, fokus = document.activeElement && document.activeElement.dataset.id;
+  liste.replaceChildren();
+  for (const [titel, teil] of [['Aktiv', sitzungen.filter(s => s.lebt)], ['Beendet', sitzungen.filter(s => !s.lebt)]]) {
+    if (!teil.length) continue;
+    liste.append(neu('h3', '', titel));
+    for (const s of teil) {
+      const k = neu('button', 'eintrag'), [text, klasse] = standText(s), fuss = neu('span');
+      k.dataset.id = s.id; k.setAttribute('aria-current', String(s.id === offen));
+      fuss.append(neu('em', '', `${s.projekt}, ${wann(s.start)}`), neu('em', klasse, text));
+      k.append(neu('b', '', s.titel || 'Noch kein Auftrag'), fuss);
+      k.onclick = () => { location.hash = s.id; };
+      liste.append(k);
+      if (fokus === s.id) k.focus({ preventScroll: true });
+    }
+  }
+  if (!sitzungen.length) liste.append(neu('p', 'info', 'Noch keine Läufe. Starte einen Auftrag oder mc.py im Terminal.'));
+  liste.scrollTop = stelle;
+  const warten = sitzungen.filter(s => s.lebt && s.stand.stand === 'wartet' && s.stand.typ !== 'auftrag').length;
+  document.title = warten ? `(${warten}) mc wartet auf dich` : 'mc';
+}
+let uebersicht = { projekte: [], neu: false };
+async function ladeListe() {
+  clearTimeout(listenUhr);
+  try { uebersicht = await hole('/api/uebersicht'); sitzungen = uebersicht.sitzungen; zeigeListe(); } catch (f) { if (f.code === 401) return; }
+  listenUhr = setTimeout(ladeListe, document.hidden ? 15000 : 3000);
+}
+document.addEventListener('visibilitychange', () => { if (!document.hidden && !$('app').hidden) ladeListe(); });
+
+/* ---------- Verlauf ---------- */
+function klasseVon(z) {
+  if (/^── Schritt/.test(z)) return 'z-schritt';
+  if (/^(gesendet: |\d+ Tokens generiert|\(auto-yes\)|Σ )/.test(z)) return 'z-technik';
+  if (/^✓/.test(z)) return 'z-gut';
+  if (/^✗/.test(z)) return 'z-schlecht';
+  if (/^⚠/.test(z)) return 'z-warn';
+  if (/^»/.test(z)) return 'z-tat';
+  return '';
+}
+function amEnde() { const v = $('verlauf'); return v.scrollHeight - v.scrollTop - v.clientHeight < 80; }
+function fuegeText(text, ziel) {
+  const teile = (rest + text).split('\n'), offeneZeile = $('verlauf').querySelector('.unfertig') || ziel.querySelector('.unfertig');
+  if (offeneZeile) offeneZeile.remove();
+  rest = teile.pop();
+  const zeile = (t, unfertig) => {
+    t = t.replace(/^.*\r(?!$)/, '').replace(/\r$/, '');
+    const k = klasseVon(t), vor = ziel.lastElementChild;
+    if (!t && (!vor || vor.classList.contains('leerzeile') || vor.classList.contains('z-schritt'))) return;
+    const e = neu('div', `zeile ${k}${t ? '' : ' leerzeile'}${unfertig ? ' unfertig' : ''}`, k === 'z-schritt' ? t.replace(/─+/g, '').trim() : t);
+    ziel.append(e);
+  };
+  teile.forEach(t => zeile(t));
+  if (rest) zeile(rest, true);
+}
+function bildElement(name, titel) {
+  const a = neu('a', 'bild'), i = neu('img');
+  i.src = a.href = `/api/s/${offen}/bild/${name}`; a.target = '_blank'; a.rel = 'noopener';
+  i.alt = titel ? `Bildschirmfoto: ${titel}` : 'Bildschirmfoto'; i.loading = 'lazy';
+  a.append(i, neu('span', '', titel || 'Bildschirmfoto'));
+  return a;
+}
+function blase(text, wer, ich) { const b = neu('div', `blase${ich ? ' ich' : ''}`); b.append(neu('small', '', wer), document.createTextNode(text)); return b; }
+function fuegeEreignisse(liste) {
+  const v = $('verlauf'), unten = amEnde(), stueck = document.createDocumentFragment();
+  for (const e of liste) {
+    if (e.art === 'text') { fuegeText(e.text, stueck); continue; }
+    if (rest) { fuegeText('\n', stueck); }
+    if (e.art === 'auftrag') stueck.append(blase(e.text, 'Auftrag', true));
+    else if (e.art === 'nachricht') stueck.append(blase(e.text, 'Dein Hinweis', true));
+    else if (e.art === 'frage' && e.typ !== 'auftrag' && e.typ !== 'freigabe') stueck.append(blase(e.text, 'Frage von mc'));
+    else if (e.art === 'antwort' && e.text) { if (!/^(j|ja|n|nein)$/i.test(e.text)) stueck.append(blase(e.text, 'Deine Antwort', true)); else stueck.append(neu('div', 'info', /^j/i.test(e.text) ? 'Erlaubt' : 'Abgelehnt')); }
+    else if (e.art === 'bild') { stueck.append(bildElement(e.name, e.titel)); $('bilder').querySelector('.info')?.remove(); $('bilder').prepend(bildElement(e.name, e.titel)); }
+    else if (e.art === 'info') stueck.append(neu('div', 'info', e.text));
+  }
+  v.append(stueck);
+  while (unten && v.childElementCount > MAX_ZEILEN) v.firstElementChild.remove();
+  if (unten) v.scrollTop = v.scrollHeight; else $('nach-unten').hidden = $('verlauf').hidden;
+}
+$('verlauf').onscroll = () => { if (amEnde()) $('nach-unten').hidden = true; };
+$('nach-unten').onclick = () => { $('verlauf').scrollTop = $('verlauf').scrollHeight; $('nach-unten').hidden = true; };
+$('verlauf').addEventListener('load', e => { if (e.target.tagName === 'IMG' && $('nach-unten').hidden) $('verlauf').scrollTop = $('verlauf').scrollHeight; }, true);
+
+function zeigeStand() {
+  const s = lauf, st = s.stand, [text] = standText(s), unten = amEnde();
+  $('titel').textContent = s.titel || 'Noch kein Auftrag'; $('titel').title = s.titel || '';
+  $('unter').textContent = `${s.projekt}, ${s.modell}, ${text}${s.auto ? ', selbstständig' : ''}`;
+  $('pause').hidden = !s.lebt || st.stand === 'wartet'; $('stopp').hidden = !s.lebt;
+  $('pause').textContent = st.stand === 'pause' ? 'Weiter' : 'Pause';
+  $('stopp').textContent = st.typ === 'auftrag' && st.stand === 'wartet' ? 'Beenden' : 'Stopp';
+  $('eingabe').hidden = !s.lebt;
+  const frage = st.stand === 'wartet' && st.frage !== antwortet ? st : null;
+  const knoepfe = frage && (frage.typ === 'freigabe' || frage.typ === 'plan');
+  $('frage').hidden = !frage || frage.typ === 'auftrag';
+  if (frage && frage.frage !== letzteFrage) {
+    letzteFrage = frage.frage; $('frage-text').textContent = frage.text;
+    document.querySelector('.frage-knoepfe').hidden = !knoepfe;
+    $('ja').textContent = frage.typ === 'plan' ? 'So umsetzen' : 'Erlauben';
+  }
+  $('text').placeholder = !frage ? 'Hinweis für mc' : frage.typ === 'auftrag' ? 'Nächster Auftrag'
+    : frage.typ === 'frage' ? 'Deine Antwort' : 'Lieber anders: …';
+  if (unten) $('verlauf').scrollTop = $('verlauf').scrollHeight;   // die Frage nimmt dem Verlauf Platz weg
+}
+async function folge(id, ab) {
+  if (abbruch) abbruch.abort();
+  const meiner = abbruch = new AbortController();
+  let marke = '';
+  rest = ''; letzteFrage = ''; $('verlauf').replaceChildren(); $('bilder').replaceChildren(neu('p', 'info', 'Noch keine Bildschirmfotos in diesem Lauf.'));
+  while (!meiner.signal.aborted) {
+    try {
+      const d = await hole(`/api/s/${id}/verlauf?ab=${ab}&stand=${encodeURIComponent(marke)}`, undefined, meiner.signal);
+      if (meiner.signal.aborted) return;
+      if (d.gekuerzt) {
+        const k = neu('button', '', 'Früheren Verlauf laden'); k.onclick = () => folge(id, 0); $('verlauf').append(k);
+      }
+      lauf = d.sitzung; ab = d.bis; marke = d.marke;
+      fuegeEreignisse(d.ereignisse); zeigeStand();
+      if (!lauf.lebt && !d.ereignisse.length) return;
+    } catch (f) {
+      if (f.name === 'AbortError' || f.code === 401) return;
+      if (f.code === 404) { melde(f.message); location.hash = ''; return; }
+      $('unter').textContent = 'Verbindung unterbrochen, neuer Versuch …';
+      await new Promise(r => setTimeout(r, 2000));
+    }
+  }
+}
+function oeffne() {
+  const id = location.hash.slice(1);
+  if ($('app').hidden || id === offen) return;
+  offen = id; antwortet = '';
+  $('app').classList.toggle('offen', !!id); $('lauf').hidden = !id; $('leer').hidden = !!id;
+  zeigeListe();
+  if (id) { $('titel').textContent = ''; $('unter').textContent = 'Lädt …'; $('frage').hidden = true; zeigeReiter('verlauf'); folge(id, -1); } else if (abbruch) abbruch.abort();
+}
+window.addEventListener('hashchange', oeffne);
+$('zurueck').onclick = () => { location.hash = ''; };
+
+/* ---------- Reiter ---------- */
+function zeigeReiter(name) {
+  for (const r of ['verlauf', 'bilder', 'diff']) { $(r).hidden = r !== name; $('r-' + r).setAttribute('aria-selected', String(r === name)); }
+  document.querySelector('.schalter').hidden = name !== 'verlauf';
+  if (name !== 'verlauf') $('nach-unten').hidden = true;
+}
+$('r-verlauf').onclick = () => { zeigeReiter('verlauf'); $('verlauf').scrollTop = $('verlauf').scrollHeight; };
+$('r-bilder').onclick = () => zeigeReiter('bilder');
+$('r-diff').onclick = async () => {
+  zeigeReiter('diff'); const ziel = $('diff'), id = offen; ziel.replaceChildren(neu('p', 'info', 'Lädt …'));
+  try {
+    const d = await hole(`/api/s/${id}/aenderungen`); if (id !== offen) return;
+    ziel.replaceChildren();
+    if (d.hinweis) ziel.append(neu('p', 'info', d.hinweis));
+    if (d.neu.length) { ziel.append(neu('div', 'zeile d-kopf', 'Neue Dateien, noch nicht gesichert')); d.neu.forEach(n => ziel.append(neu('div', 'zeile', n))); }
+    for (const z of d.text.split('\n')) {
+      if (/^(index [0-9a-f]+\.\.|(new|deleted) file mode |--- (a\/|\/dev\/null)|\+\+\+ (b\/|\/dev\/null))/.test(z)) continue;
+      const k = z.startsWith('diff --git') ? 'd-kopf' : /^\+(?!\+\+ )/.test(z) ? 'd-plus' : /^-(?!-- )/.test(z) ? 'd-minus' : /^(index |---|\+\+\+|@@)/.test(z) ? 'z-tech' : '';
+      ziel.append(neu('div', 'zeile ' + k, k === 'd-kopf' ? z.replace(/^diff --git a\/.* b\//, '') : z));
+    }
+    if (d.gekuerzt) ziel.append(neu('p', 'info', 'Gekürzt, der Vergleich ist sehr groß.'));
+    if (!d.hinweis && !d.text.trim() && !d.neu.length) ziel.append(neu('p', 'info', 'Seit dem Start dieses Laufs hat sich nichts geändert.'));
+  } catch (f) { ziel.replaceChildren(neu('p', 'fehler', f.message)); }
+};
+$('details').onchange = e => $('verlauf').classList.toggle('mit-technik', e.target.checked);
+
+/* ---------- Steuern ---------- */
+async function sende(art, text = '', frage = '') {
+  try { await hole(`/api/s/${offen}/senden`, { art, text, frage }); return true; } catch (f) { melde(f.message); return false; }
+}
+async function antworte(text) {
+  const kennung = lauf.stand.frage; antwortet = kennung; zeigeStand();
+  if (!await sende('antwort', text, kennung)) { antwortet = ''; zeigeStand(); return false; }
+  return true;
+}
+$('ja').onclick = () => antworte('ja');
+$('nein').onclick = () => antworte('nein');
+$('pause').onclick = async () => { const w = lauf.stand.stand === 'pause'; if (await sende(w ? 'weiter' : 'pause') && !w) melde('mc hält nach dem laufenden Schritt an.'); };
+$('stopp').onclick = () => { if ($('stopp').textContent === 'Beenden') sende('stopp'); else $('stopp-dialog').showModal(); };
+$('stopp-dialog').onclose = () => { if ($('stopp-dialog').returnValue === 'ja') sende('stopp'); $('stopp-dialog').returnValue = ''; };
+function wachse() { const t = $('text'); t.style.height = 'auto'; t.style.height = t.scrollHeight + 2 + 'px'; }
+$('text').oninput = wachse;
+$('text').onkeydown = e => { if (e.key === 'Enter' && !e.shiftKey && !e.isComposing && matchMedia('(pointer: fine)').matches) { e.preventDefault(); $('eingabe').requestSubmit(); } };
+$('eingabe').onsubmit = async e => {
+  e.preventDefault(); const text = $('text').value.trim(); if (!text || !lauf) return;
+  $('senden').disabled = true;
+  const wartet = lauf.stand.stand === 'wartet' && lauf.stand.frage !== antwortet;
+  if (wartet ? await antworte(text) : await sende('hinweis', text)) { $('text').value = ''; wachse(); }
+  $('senden').disabled = false;
+};
+
+/* ---------- Neuer Auftrag ---------- */
+$('neu').onclick = () => {
+  const wahl = $('n-projekt'), vorher = wahl.value; wahl.replaceChildren();
+  uebersicht.projekte.forEach(p => wahl.append(new Option(p, 'p:' + p)));
+  if (uebersicht.neu) wahl.append(new Option('Neues Projekt …', 'neu'));
+  if ([...wahl.options].some(o => o.value === vorher)) wahl.value = vorher;
+  const geht = wahl.options.length > 0; $('n-los').disabled = !geht;
+  $('n-fehler').textContent = geht ? '' : 'Kein Projekt freigegeben. Starte mc_web.py mit --ordner oder --projekt.';
+  wahl.onchange(); $('neu-dialog').showModal(); $('n-auftrag').focus();
+};
+$('n-projekt').onchange = () => { const n = $('n-projekt').value === 'neu'; $('n-name-feld').hidden = !n; $('n-name').required = n; };
+$('n-zu').onclick = () => $('neu-dialog').close();
+$('neu-form').onsubmit = async e => {
+  e.preventDefault(); const p = $('n-projekt').value; $('n-los').disabled = true; $('n-fehler').textContent = ''; $('n-los').textContent = 'Startet …';
+  try {
+    const d = await hole('/api/start', { projekt: p.slice(2), neu: p === 'neu' ? $('n-name').value : '', auftrag: $('n-auftrag').value, auto: $('n-auto').checked });
+    $('neu-dialog').close(); $('n-auftrag').value = ''; $('n-name').value = ''; await ladeListe(); location.hash = d.id;
+  } catch (f) { $('n-fehler').textContent = f.message; }
+  $('n-los').disabled = false; $('n-los').textContent = 'Starten';
+};
+
+async function beginne() {
+  try { await hole('/api/uebersicht'); } catch (f) { if (f.code !== 401) { zeigeAnmeldung(); $('anmelde-fehler').textContent = f.message; } return; }
+  $('anmeldung').hidden = true; $('app').hidden = false; offen = null; await ladeListe(); oeffne();
+}
+beginne();
