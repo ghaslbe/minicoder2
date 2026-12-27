@@ -71,7 +71,7 @@ form label { display: block; margin: 16px 0 4px; font-size: 14px; font-weight: 6
 .statistik h3 { margin: 24px 0 12px; font-size: 15px; font-weight: 650; }
 .statistik .rolle > h3:first-child { margin-top: 0; }
 .st-wahl { display: flex; gap: 8px; }
-.st-wahl select { width: auto; font-size: 14px; }
+.st-wahl select { width: auto; max-width: 220px; font-size: 14px; }
 .diagramm { position: relative; max-width: 960px; display: grid; grid-template-columns: auto minmax(0, 1fr); column-gap: 8px; font-size: 12px; color: var(--muted); font-variant-numeric: tabular-nums; }
 .d-achse { position: relative; height: 200px; }
 .d-achse span { position: absolute; right: 0; transform: translateY(50%); white-space: nowrap; }
@@ -88,12 +88,15 @@ form label { display: block; margin: 16px 0 4px; font-size: 14px; font-weight: 6
 .d-tipp { position: absolute; z-index: 2; bottom: calc(100% - 40px); padding: 8px 12px; border: 1px solid var(--border); border-radius: var(--r1); background: var(--bg); color: var(--muted); box-shadow: var(--shadow); font-size: 13px; pointer-events: none; white-space: nowrap; }
 .d-tipp strong { display: block; color: var(--text); }
 .zahlen { max-width: 960px; display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 16px 24px; }
+@media (min-width: 761px) { .zahlen:has(> :nth-child(6)) { grid-template-columns: repeat(3, 1fr); } }
 .zahlen dt { font-size: 13px; color: var(--muted); }
 .zahlen dd { margin: 0; font-size: 26px; line-height: 1.25; font-weight: 600; letter-spacing: -.02em; white-space: nowrap; }
 .zahlen dd small { display: block; font-size: 13px; font-weight: 400; letter-spacing: 0; white-space: normal; }
 .teile { max-width: 960px; display: grid; grid-template-columns: repeat(auto-fit, minmax(min(380px, 100%), 1fr)); gap: 0 32px; }
 .breit { overflow-x: auto; }
 #st-preis { margin-top: 16px; }
+.warum { max-width: 72ch; margin-top: 20px; padding: 12px 16px; border-radius: var(--r1); background: var(--surface-2); font-size: 14px; }
+.warum p { margin-top: 4px; }
 #preis-dialog p { margin-top: 8px; }
 .statistik table { width: 100%; border-collapse: collapse; font-size: 14px; }
 .statistik th, .statistik td { padding: 8px 0 8px 16px; border-bottom: 1px solid var(--border); text-align: right; white-space: nowrap; font-variant-numeric: tabular-nums; }

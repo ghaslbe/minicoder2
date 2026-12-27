@@ -1666,8 +1666,10 @@ python3 mc.py --statistik 30
 
 Über **Vergleichspreis eintragen** gibst du pro Modell an, was es bei einem
 Anbieter kosten würde. Dann steht überall dabei, wie viel du gegenüber diesem Preis
-gespart hast (ohne Strom). Viele Anbieter berechnen wiederholte Eingabe günstiger;
-trag diesen Preis mit ein, sonst ist die Ersparnis zu hoch angesetzt.
+gespart hast (ohne Strom). Viele Anbieter berechnen wiederholte Eingabe günstiger.
+Trägst du auch diesen Preis ein, siehst du zwei Beträge: **Gespart**, wenn der
+Anbieter so viel wiedererkennt wie dein Rechner, und **Ohne Cache-Rabatt**, wenn er
+nichts wiedererkennt. In Wirklichkeit läge es dazwischen.
 
 Gezählt wird, was der Modell-Server nach jeder Antwort meldet, auch für `po.py`
 und Läufe im Terminal; abgebrochene Anfragen fehlen. Die Zahlen liegen ohne

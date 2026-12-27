@@ -251,7 +251,7 @@ const kurz = n => new Intl.NumberFormat('de-DE', n < 1e6 ? { maximumFractionDigi
 const zeitText = s => { const m = Math.round(s / 60); return m >= 60 ? `${Math.floor(m / 60)} Std ${m % 60} Min` : m ? `${m} Min` : `${Math.round(s)} s`; };
 const tagText = (t, lang) => new Date(t + 'T12:00').toLocaleDateString('de-DE', lang ? { weekday: 'long', day: 'numeric', month: 'long' } : { day: '2-digit', month: '2-digit' });
 const wert = (t, mass) => mass === 'neu' ? t.gesendet - t.cache : t[mass] || 0;
-const alsWert = (n, mass) => mass === 'sekunden' ? zeitText(n) : mass === 'gespart' ? dollar(n) : kurz(n);
+const alsWert = (n, mass) => mass === 'sekunden' ? zeitText(n) : mass.startsWith('gespart') ? dollar(n) : kurz(n);
 async function ladeStatistik() {
   clearTimeout(statUhr);
   if (offen !== 'statistik' || $('app').hidden) return;
@@ -277,7 +277,7 @@ function zeigeStatistik() {
   $('st-titel').textContent = `${$('st-mass').selectedOptions[0].text}${['gesendet', 'neu', 'empfangen'].includes(mass) ? ' in Token' : ''} pro Tag, zusammen ${alsWert(tage.reduce((n, t) => n + wert(t, mass), 0), mass)}`;
   const achse = neu('div', 'd-achse'), feld = neu('div', 'd-feld'), namen = neu('div', tage.length > 7 ? 'd-namen eng' : 'd-namen'), bild = $('st-bild');
   for (let w = 0; w <= oben + schritt / 2; w += schritt) {
-    const strich = neu('i'), text = neu('span', '', mass === 'gespart' ? `${kurz(w)} $` : einheit === 1 || !w ? kurz(w) : `${w / einheit} ${einheit === 3600 ? 'Std' : 'Min'}`);
+    const strich = neu('i'), text = neu('span', '', mass.startsWith('gespart') ? `${kurz(w)} $` : einheit === 1 || !w ? kurz(w) : `${w / einheit} ${einheit === 3600 ? 'Std' : 'Min'}`);
     strich.style.bottom = text.style.bottom = `${w / oben * 100}%`; achse.append(text); feld.append(strich);
   }
   const jeder = Math.ceil(tage.length / (bild.clientWidth < 500 ? 5 : 10)), fokus = document.activeElement?.dataset.tag;
@@ -298,6 +298,16 @@ function zeigeStatistik() {
   const zahlen = [['Gesendet', kurz(wahl.gesendet), `davon ${kurz(wert(wahl, 'neu'))} neu gelesen`], ['Empfangen', kurz(wahl.empfangen), 'geschrieben, samt Nachdenken'],
     ['Anfragen', kurz(wahl.anfragen), wahl.laeufe === 1 ? '1 Lauf' : wahl.laeufe ? `${kurz(wahl.laeufe)} Läufe` : ''], ['Modellzeit', zeitText(wahl.sekunden), 'alle Anfragen zusammengezählt']];
   if (tage.some(t => t.gespart != null)) zahlen.push(['Gespart', dollar(wahl.gespart || 0), 'gegenüber dem Vergleichspreis, ohne Strom']);
+  // Zwei Betraege nur, wenn sie sich unterscheiden, also ein guenstigerer Cache-Preis eingetragen ist.
+  const summe = k => tage.reduce((n, t) => n + (t[k] || 0), 0), rabatt = summe('gespart_voll') - summe('gespart') >= 0.005;
+  if (rabatt) zahlen.push(['Ohne Cache-Rabatt', dollar(wahl.gespart_voll || 0), 'wenn alles voll berechnet würde']);
+  $('st-mass').querySelector('[value=gespart_voll]').hidden = !rabatt; $('st-warum').hidden = !rabatt;
+  if (rabatt) {
+    const mitPreis = tage.flatMap(t => t.modelle).filter(m => m.gespart != null), teil = k => mitPreis.reduce((n, m) => n + m[k], 0);
+    $('st-warum').replaceChildren(neu('b', '', `In ${tage.length} Tagen ${dollar(summe('gespart'))} bis ${dollar(summe('gespart_voll'))} gespart`),
+      neu('p', '', `mc schickt bei jedem Schritt das ganze Gespräch noch einmal mit. Deshalb hatte der Server hier ${Math.min(99, Math.round(teil('cache') / teil('gesendet') * 100))}\u00a0% der Eingabe schon im Zwischenspeicher (Cache). Anbieter berechnen solche Wiederholungen günstiger, wenn sie sie wiedererkennen.`),
+      neu('p', '', '„Gespart“ nimmt an, dass der Anbieter genauso viel wiedererkennt wie dein Rechner. „Ohne Cache-Rabatt“ nimmt an, dass er nichts wiedererkennt. In Wirklichkeit läge der Betrag dazwischen.'));
+  }
   $('st-preis').hidden = !tage.some(t => t.anfragen); $('st-preis').textContent = Object.keys(statPreise).length ? 'Vergleichspreise ändern' : 'Vergleichspreis eintragen';
   if (tage.some(t => t.kosten)) zahlen.push(['Kosten', `${wahl.kosten.toFixed(2).replace('.', ',')} $`, 'laut Anbieter']);
   $('st-zahlen').replaceChildren(...zahlen.map(([name, zahl, dazu]) => { const d = neu('div'), dd = neu('dd', '', zahl); dd.append(neu('small', 'leise', dazu)); d.append(neu('dt', '', name), dd); return d; }));

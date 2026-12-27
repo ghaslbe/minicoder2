@@ -108,11 +108,12 @@ def setze_preis(modell, ein, aus, cache=None):
     mc_sitzung.schreibe_json(_preisdatei(), alle)
 
 
-def _gespart(w, p):
-    """Was diese Token zum Vergleichspreis gekostet haetten, None ohne Preis."""
+def _gespart(w, p, rabatt=True):
+    """Was diese Token zum Vergleichspreis gekostet haetten, None ohne Preis.
+    rabatt=False: als haette der Anbieter keine Eingabe wiedererkannt."""
     if not p:
         return None
-    aus_cache = p.get("cache", p["ein"])
+    aus_cache = p.get("cache", p["ein"]) if rabatt else p["ein"]
     return ((w["gesendet"] - w["cache"]) * p["ein"] + w["cache"] * aus_cache + w["empfangen"] * p["aus"]) / 1e6
 
 
@@ -122,9 +123,10 @@ def tage(anzahl):
     heute, alle, p = datetime.date.today(), [], preise()
     for n in range(max(1, min(int(anzahl), 366)) - 1, -1, -1):
         t = _tag((heute - datetime.timedelta(n)).isoformat())
-        modelle = [{**m, "gespart": _gespart(m, p.get(m["name"]))} for m in t["modelle"]]
-        bekannt = [m["gespart"] for m in modelle if m["gespart"] is not None]
-        alle.append({**t, "modelle": modelle, "gespart": sum(bekannt) if bekannt else None})
+        modelle = [{**m, "gespart": _gespart(m, p.get(m["name"])), "gespart_voll": _gespart(m, p.get(m["name"]), rabatt=False)}
+                   for m in t["modelle"]]
+        bekannt = [m for m in modelle if m["gespart"] is not None]
+        alle.append({**t, "modelle": modelle, **{k: sum(m[k] for m in bekannt) if bekannt else None for k in ("gespart", "gespart_voll")}})
     return alle
 
 
@@ -159,7 +161,11 @@ def drucke(anzahl=7):
         print(f"{_datum(t['tag']):<11}{t['laeufe']:>7}{_kurz(t['anfragen']):>10}{_kurz(t['gesendet']):>12}"
               f"{_kurz(t['gesendet'] - t['cache']):>13}{_kurz(t['empfangen']):>12}{dauer(t['sekunden']):>16}" + (f"{_dollar(t['gespart'] or 0):>12}" if gespart else ""))
     if gespart:
-        print(f"\nZusammen {_dollar(sum(t['gespart'] or 0 for t in alle))} gespart gegenueber den eingetragenen Preisen, ohne Strom.")
+        summe, voll = (sum(t[k] or 0 for t in alle) for k in ("gespart", "gespart_voll"))
+        print(f"\nZusammen {_dollar(summe)} gespart gegenueber den eingetragenen Preisen, ohne Strom.")
+        if voll - summe >= 0.005:
+            print(f"Ohne Cache-Rabatt waeren es {_dollar(voll)}: wenn der Anbieter wiederholte Eingabe nie "
+                  f"wiedererkennt\nund alles voll berechnet. Real laege es dazwischen.")
     letzter = alle[-1]
     print(f"\n{_datum(letzter['tag'])} nach Projekt:")
     for p in letzter["projekte"][:10]:

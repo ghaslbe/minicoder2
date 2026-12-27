@@ -711,8 +711,10 @@ def test_statistik_zaehlt_je_tag_projekt_und_modell(web, heim, monkeypatch, caps
     assert gespart() == pytest.approx(3000 * 100 / 1e6 + 157 * 1000 / 1e6)
     web("/api/preis", {"modell": "Muse", "ein": 100, "aus": 1000, "cache": 10}, keks=keks)
     assert gespart() == pytest.approx(300 * 100 / 1e6 + 2700 * 10 / 1e6 + 157 * 1000 / 1e6)
+    assert mc_verbrauch.tage(1)[0]["gespart_voll"] == pytest.approx(3000 * 100 / 1e6 + 157 * 1000 / 1e6)
     mc_verbrauch.drucke()
-    assert "0,21 $ gespart" in capsys.readouterr().out
+    aus = capsys.readouterr().out
+    assert "0,21 $ gespart" in aus and "Ohne Cache-Rabatt waeren es 0,46 $" in aus
     web("/api/preis", {"modell": "Muse"}, keks=keks)
     assert gespart() is None
 
