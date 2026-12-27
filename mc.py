@@ -644,6 +644,25 @@ def banner(msg):
     print(f"{C.CYAN}{C.BOLD}{msg}{C.RESET}")
 
 
+LOGO = r"""
+      ____ ___   _____
+     / __ `__ \ / ___/
+    / / / / / // /__
+   /_/ /_/ /_/ \___/  >_
+
+   m i n i c o d e r
+"""
+
+
+def startbild(model):
+    """Logo nur im Terminal; in Protokollen und fuer Aufrufer bleibt es eine Zeile."""
+    if sys.stdout.isatty() and os.environ.get("MC_LOGO") != "0":
+        banner(LOGO)
+        info(f"   {model} @ {BASE_URL}\n")
+    else:
+        banner(f"mc · Mini Coding Tool  ({model} @ {BASE_URL})")
+
+
 def log(msg):
     """Passive Statuszeile, nur im Verbose-Modus (z.B. fuers Proxy-Debugging)."""
     if VERBOSE:
@@ -7921,7 +7940,7 @@ def main():
         import signal
         signal.signal(signal.SIGTERM, lambda signum, frame: sys.exit(128 + signum))
         raise SystemExit(app_starten())
-    banner(f"mc · Mini Coding Tool  ({args.model} @ {BASE_URL})")
+    startbild(args.model)
     if KONF_AUS_PROJEKT:
         info(f"Aus {mc_konf.DATEI} dieses Projekts: {', '.join(KONF_AUS_PROJEKT)}")
     warnung = mc_konf.schuetze_schluessel(PROJECT_ROOT) if mc_konf else ""

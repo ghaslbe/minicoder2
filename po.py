@@ -539,7 +539,7 @@ def _run_mc(instruction, args, extra_mc_flags=(), umgebung=None):
     if args.yes:
         cmd.append("--yes")
     cmd.append(instruction)
-    env = {**os.environ, **(umgebung or {})}
+    env = {**os.environ, "MC_LOGO": "0", **(umgebung or {})}      # sonst kaeme das Logo bei jedem Schritt
     if args.api_key:
         env["MC_API_KEY"] = args.api_key
     return subprocess.run(cmd, env=env).returncode

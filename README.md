@@ -606,6 +606,7 @@ kommt sie in die `.gitignore`, und das Modell kann sie nicht lesen.
 | `MC_VISION` | `auto`                    | Bildschirmfotos an das Modell mitgeben: `auto` = wenn der Server es als bildfähig ausweist, sonst `1`/`0` |
 | `MC_NET` | `1`                        | Internet für Kommandos des Modells; `0` (oder `--no-net`) = nur lokale Adressen |
 | `MC_SANDBOX` | `1`                    | Projektgrenze unter macOS per `sandbox-exec` durchsetzen; `0` = aus |
+| `MC_LOGO` | `1`                       | `0` = beim Start eine Textzeile statt des Logos (in Protokollen immer so) |
 | `MC_KEEP_CONTEXT` | `3`                       | Letzte N Schritte voll im Kontext (Beschneidung) |
 | `MC_FENCE`      | `1` (an)                    | `0` = Fence-Modus abschalten (JSON-Strings) |
 | `MC_TOOL_MODE`  | `text`                      | `native` = strukturierte Tool-Aufrufe statt Action-Fences |

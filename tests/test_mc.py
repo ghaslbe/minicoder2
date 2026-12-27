@@ -2827,3 +2827,18 @@ def test_web_regel_steht_nur_mit_schalter_im_prompt(monkeypatch):
     assert "public websites" in mc.system_prompt(True)
     monkeypatch.setattr(mc, "NET", False)
     assert "public websites" not in mc.system_prompt(True)
+
+
+def test_logo_nur_im_terminal(monkeypatch, capsys):
+    monkeypatch.delenv("MC_LOGO", raising=False)
+    mc.startbild("modell-x")
+    assert "Mini Coding Tool  (modell-x @" in capsys.readouterr().out
+
+    monkeypatch.setattr(mc.sys.stdout, "isatty", lambda: True, raising=False)
+    mc.startbild("modell-x")
+    aus = capsys.readouterr().out
+    assert "/_/ /_/ /_/ \\___/  >_" in aus and "m i n i c o d e r" in aus and "modell-x @" in aus
+
+    monkeypatch.setenv("MC_LOGO", "0")
+    mc.startbild("modell-x")
+    assert "m i n i c o d e r" not in capsys.readouterr().out
