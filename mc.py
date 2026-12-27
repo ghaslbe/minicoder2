@@ -71,6 +71,10 @@ try:
 except ImportError:
     mc_sitzung = None
 SITZUNG = None
+try:
+    import mc_start    # optional: --start und die Startbeschreibung mc-start.json
+except ImportError:
+    mc_start = None
 
 
 def _eingabe(prompt, art, text=""):
@@ -5813,7 +5817,113 @@ def system_prompt(fence, analyse=False):
     """Systemprompt samt Grenzen: das Modell weiss von Anfang an, was es darf,
     statt es durch Fehlschlaege herauszufinden."""
     return _system_prompt_base(fence, analyse) + FOLDER_RULE + (
-        NET_RULE + (WEB_RULE if WEB else "") if NET else NO_NET_RULE)
+        NET_RULE + (WEB_RULE if WEB else "") if NET else NO_NET_RULE) + _start_regel()
+
+
+def _start_regel():
+    """Wer in der Oberflaeche baut, will dort auch starten; sonst gilt die Regel
+    nur, wenn das Projekt schon eine Startbeschreibung hat."""
+    if mc_start and ((SITZUNG and SITZUNG.fern) or os.path.isfile(mc_start.DATEI)):
+        return mc_start.REGEL
+    return ""
+
+
+def _port_offen(port):
+    for host in ("127.0.0.1", "::1"):
+        try:
+            socket.create_connection((host, port), timeout=0.5).close()
+            return True
+        except OSError:
+            pass
+    return False
+
+
+def _im_netz_offen(port):
+    """True, wenn der Dienst auch ueber die Netzwerkadresse dieses Rechners antwortet."""
+    try:
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+            s.connect(("192.0.2.1", 9))      # sendet nichts, waehlt nur die Netzwerkkarte
+            adresse = s.getsockname()[0]
+        if adresse.startswith("127."):
+            return False
+        socket.create_connection((adresse, port), timeout=0.5).close()
+        return True
+    except OSError:
+        return False
+
+
+def app_starten():
+    """mc.py --start: startet die Dienste des Projekts innerhalb der
+    Projektgrenze und haelt sie am Leben, bis abgebrochen wird."""
+    if not mc_start:
+        print("--start braucht mc_start.py neben mc.py.")
+        return 1
+    dienste, herkunft, fehler = mc_start.lies(_project_root())
+    if fehler:
+        print(f"{C.RED}✗ {fehler}{C.RESET}")
+        return 1
+    print(f"Startbeschreibung: {herkunft}")
+    for d in dienste:
+        print(f"{C.YELLOW}» {d['name']}{C.RESET} {C.BOLD}{d['befehl']}{C.RESET}" + (f"  (Port {d['port']})" if d["port"] else ""))
+        grund = ("sieht destruktiv aus" if DANGEROUS_RUN.search(d["befehl"]) else "") or _shell_guard(d["befehl"])
+        if grund:
+            print(f"{C.RED}✗ {d['name']}: {grund}{C.RESET}")
+            return 1
+        if d["port"] and _port_offen(d["port"]):
+            print(f"{C.RED}✗ Port {d['port']} ist schon belegt. Laeuft die App oder ein anderes "
+                  f"Programm dort bereits?{C.RESET}")
+            return 1
+    if not confirm("Diese Dienste starten?"):
+        return 1
+    umgebung = {**_run_environment(), "BROWSER": "none", "PYTHONUNBUFFERED": "1"}
+    laufend = []
+
+    def lies_ausgabe(name, strom):
+        for zeile in strom:
+            print(f"[{name}] {zeile.rstrip()}")
+
+    try:
+        for d in dienste:
+            gruppe = {"start_new_session": True} if sys.platform != "win32" else {
+                "creationflags": subprocess.CREATE_NEW_PROCESS_GROUP}
+            proc = _popen_shell(d["befehl"], cwd=_project_root(), env=umgebung, stdin=subprocess.DEVNULL,
+                                stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace", **gruppe)
+            BG_PROCS.append(proc)
+            laufend.append((d, proc))
+            threading.Thread(target=lies_ausgabe, args=(d["name"], proc.stdout), daemon=True).start()
+        grenze = time.monotonic() + 60
+        offen = [d for d in dienste if d["port"]]
+        while offen or time.monotonic() < grenze - 58.5:
+            for d, proc in laufend:
+                if proc.poll() is not None:
+                    time.sleep(0.3)      # letzte Ausgabe noch zeigen
+                    print(f"{C.RED}✗ {d['name']} hat sich beim Start beendet (exit={proc.returncode}).{C.RESET}")
+                    return 1
+            offen = [d for d in offen if not _port_offen(d["port"])]
+            if offen and time.monotonic() > grenze:
+                print(f"{C.RED}✗ {offen[0]['name']} ist nach 60 s nicht auf Port {offen[0]['port']} erreichbar.{C.RESET}")
+                return 1
+            time.sleep(0.3)
+        for d in dienste:
+            if d["oeffnen"]:
+                print(f"{C.GREEN}✓ App laeuft: http://localhost:{d['port']}/{d.get('pfad', '')}{C.RESET}  (Ctrl-C beendet sie)")
+        for d in dienste:
+            if d["port"] and _im_netz_offen(d["port"]):
+                print(f"{C.YELLOW}⚠ {d['name']} ist ohne Anmeldung im ganzen Netzwerk erreichbar (Port {d['port']}). "
+                      f"Sicherer: nur auf 127.0.0.1 lauschen.{C.RESET}")
+        if SITZUNG:
+            SITZUNG.app([{k: d.get(k) for k in ("name", "port", "oeffnen", "pfad")} for d in dienste])
+        while True:
+            for d, proc in laufend:
+                if proc.poll() is not None:
+                    print(f"{C.RED}✗ {d['name']} hat sich beendet (exit={proc.returncode}), der Rest wird gestoppt.{C.RESET}")
+                    return 1
+            time.sleep(0.5)
+    except KeyboardInterrupt:
+        print("\nApp wird beendet.")
+        return 0
+    finally:
+        kill_bg_procs()
 
 
 def _system_prompt_base(fence, analyse=False):
@@ -7318,6 +7428,8 @@ def _run_task(messages, model):
             if any(str(p).lower().endswith(UI_EXTS) for p in paths):
                 UI_DIRTY = True
             valed = validate_written(paths)
+            if mc_start and not valed and mc_start.DATEI in [os.path.normpath(p) for p in paths]:
+                valed = mc_start.lies(_project_root())[2]
             if valed:
                 print(f"{C.RED}⚠ {valed.splitlines()[0]}{C.RESET}")
 
@@ -7526,6 +7638,8 @@ def main():
     ap.add_argument("--web", action=argparse.BooleanOptionalAction, default=WEB,
                     help="browser_check darf auch fremde Webseiten oeffnen, bedienen und fotografieren "
                          "(Standard: nur lokale Adressen; --no-net hat Vorrang)")
+    ap.add_argument("--start", action="store_true",
+                    help="das fertige Projekt starten (mc-start.json oder erkannte Dienste), Ctrl-C beendet es")
     ap.add_argument("--yes", action="store_true", help="Alle Aktionen ohne Rueckfrage ausfuehren")
     args = ap.parse_args()
     if args.tool_mode not in ("text", "native"):
@@ -7570,7 +7684,9 @@ def main():
     # ist zuverlaessiger als ein pauschaler Default-Wechsel fuer ALLE
     # Engines: er schaltet nur dort auf native um, wo das Chat-Template des
     # konkreten Modells das auch wirklich unterstuetzt.
-    if "--tool-mode" not in sys.argv and TOOL_MODE == "text" and _ollama_supports_tools(args.model):
+    if args.start:
+        pass                       # braucht kein Modell
+    elif "--tool-mode" not in sys.argv and TOOL_MODE == "text" and _ollama_supports_tools(args.model):
         TOOL_MODE = "native"
         info(f"Ollama meldet Tool-Calling-Unterstuetzung fuer {args.model} -- "
              f"automatisch auf --tool-mode native umgeschaltet (text mit --tool-mode "
@@ -7583,7 +7699,7 @@ def main():
         TOOL_MODE = "native"
         info("Splash-Endpunkt erkannt -- automatisch auf --tool-mode native "
              "umgeschaltet (text mit --tool-mode text erzwingbar).")
-    if FREQUENCY_PENALTY is None and _is_splash():
+    if FREQUENCY_PENALTY is None and not args.start and _is_splash():
         info("Splash-Endpunkt erkannt -- frequency_penalty wird nicht gesendet "
              "(Splash wendet sie streng an; MC_FREQUENCY_PENALTY erzwingt einen Wert).")
 
@@ -7620,7 +7736,8 @@ def main():
 
     _start_run_log()
     global SITZUNG
-    SITZUNG = mc_sitzung.starte(PROJECT_ROOT, args.model, AUTO_YES) if mc_sitzung else None
+    SITZUNG = mc_sitzung.starte(PROJECT_ROOT, "" if args.start else args.model, AUTO_YES,
+                                app=args.start) if mc_sitzung else None
     if SITZUNG:
         import atexit
         for name in ("stdout", "stderr"):
@@ -7630,6 +7747,10 @@ def main():
             else:
                 setattr(sys, name, mc_sitzung.Mitschrift(strom, SITZUNG))
         atexit.register(lambda: SITZUNG.ende(ok=CLEAN_FINISH))
+    if args.start:
+        import signal
+        signal.signal(signal.SIGTERM, lambda signum, frame: sys.exit(128 + signum))
+        raise SystemExit(app_starten())
     banner(f"mc · Mini Coding Tool  ({args.model} @ {BASE_URL})")
     if AUTO_YES:
         print(f"{C.RED}Achtung: --yes aktiv, Aktionen werden ohne Rueckfrage ausgefuehrt.{C.RESET}")
@@ -7823,6 +7944,11 @@ def main():
         info("Terminal-Komfort aktiv: Pfeil-hoch-History, Tab vervollstaendigt "
              "/Kommandos, /help zeigt Skills.")
     while True:
+        if SITZUNG and SITZUNG.fern and BG_PROCS:
+            # Testserver des Modells freigeben: sonst waere der Port belegt,
+            # wenn der Nutzer die fertige App in der Oberflaeche startet.
+            kill_bg_procs()
+            BG_PROCS.clear()
         try:
             print()
             user = _eingabe(rl_prompt(f"{C.GREEN}{C.BOLD}du [{MODE}]> {C.RESET}"), "auftrag",

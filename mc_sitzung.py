@@ -86,7 +86,7 @@ class _Antwort(Exception):
 
 
 class Sitzung:
-    def __init__(self, projekt, modell, auto, fern="", auftrag=""):
+    def __init__(self, projekt, modell, auto, fern="", auftrag="", app=False):
         os.makedirs(ordner(), mode=0o700, exist_ok=True)
         self.id = fern if ID_MUSTER.match(fern) else neue_id()
         self.pfad = os.path.join(ordner(), self.id)
@@ -113,7 +113,8 @@ class Sitzung:
                                    os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600), "a", encoding="utf-8")
         schreibe_json(os.path.join(self.pfad, "meta.json"), {
             "id": self.id, "projekt": projekt, "modell": modell, "auto": bool(auto),
-            "start": time.time(), "fern": fern, "pid": os.getpid()})
+            "start": time.time(), "fern": fern, "pid": os.getpid(),
+            **({"art": "app", "titel": "App: " + os.path.basename(projekt)} if app else {})})
         self._setze("laeuft")
         try:
             signal.signal(signal.SIGUSR1, self._signal)
@@ -288,6 +289,10 @@ class Sitzung:
             schreibe_json(os.path.join(self.pfad, "meta.json"), {**meta, "titel": " ".join(text.split())[:200]})
         self.ereignis("auftrag", text=text)
 
+    def app(self, dienste):
+        """Die App laeuft und ist erreichbar (mc.py --start)."""
+        self._setze("laeuft", app=dienste)
+
     def gestoppt(self):
         return self._stopp
 
@@ -329,12 +334,12 @@ def _aufraeumen(eigene):
             shutil.rmtree(pfad, ignore_errors=True)
 
 
-def starte(projekt, modell, auto):
+def starte(projekt, modell, auto, app=False):
     """Liefert eine Sitzung oder None (abgeschaltet, nicht moeglich)."""
     if fcntl is None or os.environ.get("MC_SITZUNG", "1").lower() in ("0", "false", "aus", "off", "no", "nein"):
         return None
     try:
         return Sitzung(projekt, modell, auto, fern=os.environ.pop("MC_FERN", ""),
-                       auftrag=os.environ.pop("MC_FERN_AUFTRAG", ""))
+                       auftrag=os.environ.pop("MC_FERN_AUFTRAG", ""), app=app)
     except OSError:
         return None

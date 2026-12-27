@@ -12,6 +12,7 @@ import pytest
 WURZEL = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, WURZEL)
 import mc_sitzung  # noqa: E402
+import mc_start  # noqa: E402
 import mc_web  # noqa: E402
 
 pytestmark = pytest.mark.skipif(mc_sitzung.fcntl is None, reason="nur POSIX")
@@ -146,7 +147,7 @@ def web(heim):
     (heim / "projekte" / ".geheim").mkdir()
     (heim / "projekte" / "verweis").symlink_to("/etc")
     mc_web.setze_passwort("richtig-und-lang")
-    server = mc_web.Server(("127.0.0.1", 0), mc_web.Projekte([], str(heim / "projekte")), ["mac.example"])
+    server = mc_web.Server(("127.0.0.1", 0), mc_web.Projekte([], [str(heim / "projekte")]), ["mac.example"])
     threading.Thread(target=server.serve_forever, daemon=True).start()
     port = server.server_address[1]
 
@@ -209,17 +210,27 @@ def test_abmelden_macht_den_keks_wertlos(web):
     assert web("/api/uebersicht", keks=keks)[0] == 401
 
 
-def test_nur_freigegebene_projekte_und_keine_pfade(web, heim, monkeypatch):
+def test_nur_freigegebene_ordner_und_keine_pfade(web, heim, monkeypatch):
     gestartet = []
-    monkeypatch.setattr(mc_web, "starte_lauf", lambda *a: gestartet.append(a) or "x")
+    monkeypatch.setattr(mc_web, "starte_lauf", lambda *a, **k: gestartet.append(a) or "x")
+    (heim / "projekte" / "alpha" / "innen").mkdir()
     keks = anmelden(web)
-    assert web("/api/uebersicht", keks=keks)[1]["projekte"] == ["alpha"]
-    for daten in ({"projekt": "../x"}, {"projekt": "/etc"}, {"projekt": "verweis"}, {"projekt": ".geheim"},
-                  {"neu": "../raus"}, {"neu": "a/b"}, {"neu": "alpha"}, {"neu": ".punkt"}, {}):
-        assert web("/api/start", {**daten, "auftrag": "tu was"}, keks=keks)[0] == 400, daten
+    d = web("/api/ordner", keks=keks)[1]
+    assert d["ort"] == "projekte" and d["ordner"] == ["alpha"] and not d["startbar"]
+    assert web("/api/ordner?ort=projekte/alpha", keks=keks)[1]["ordner"] == ["innen"]
+    for ort in ("/etc", "projekte/..", "projekte/../..", "projekte//etc", "projekte/verweis", "projekte/.geheim", "fremd"):
+        assert web("/api/ordner?ort=" + ort, keks=keks)[0] == 400, ort
+        assert web("/api/start", {"ort": ort, "auftrag": "tu was"}, keks=keks)[0] == 400, ort
+        assert web("/api/start", {"ort": ort, "neu": "x", "auftrag": "tu was"}, keks=keks)[0] == 400, ort
+    for neu in ("../raus", "a/b", "alpha", ".punkt", "-rf"):
+        assert web("/api/start", {"ort": "projekte", "neu": neu, "auftrag": "tu was"}, keks=keks)[0] == 400, neu
+    assert web("/api/start", {"ort": "projekte", "auftrag": "tu was"}, keks=keks)[0] == 400      # der Sammelordner selbst
     assert not gestartet
-    assert web("/api/start", {"projekt": "alpha", "auftrag": "tu was"}, keks=keks)[0] == 200
-    assert gestartet == [(os.path.realpath(heim / "projekte" / "alpha"), "tu was", False)]
+    wurzel = os.path.realpath(heim / "projekte")
+    assert web("/api/start", {"ort": "projekte/alpha/innen", "auftrag": "a"}, keks=keks)[0] == 200
+    assert web("/api/start", {"ort": "projekte", "neu": "./tetris", "auftrag": "b"}, keks=keks)[0] == 200
+    assert gestartet == [(wurzel + "/alpha/innen", "a", False), (wurzel + "/tetris", "b", False)]
+    assert os.path.isdir(wurzel + "/tetris")
     for weg in ("/api/s/../../verlauf", "/mc.py", "/../mc_web.py", "/api/s/20200101-000000-aaaaaa/verlauf"):
         assert web(weg, keks=keks)[0] == 404, weg
 
@@ -238,3 +249,96 @@ def test_verlauf_bild_und_steuern(web, tmp_path):
     warte(s.hat_hinweise)
     s.ende(ok=True)
     assert web(f"/api/s/{s.id}/senden", {"art": "hinweis", "text": "zu spaet"}, keks=keks)[0] == 409
+
+
+# ------------------------------ App starten ------------------------------
+
+def schreibe(ort, **dateien):
+    for name, text in dateien.items():
+        ziel = ort / name.replace("__", "/").replace("_", ".")
+        ziel.parent.mkdir(parents=True, exist_ok=True)
+        ziel.write_text(text)
+
+
+def test_start_wird_erkannt(tmp_path):
+    schreibe(tmp_path, backend__app_py="app = Flask(__name__)\napp.run(port=5001)", frontend__package_json='{"scripts":{"dev":"vite"}}',
+             frontend__vite_config_js="server: { port: 5174 }")
+    (tmp_path / "backend/.venv/bin").mkdir(parents=True)
+    (tmp_path / "backend/.venv/bin/python").write_text("")
+    dienste, herkunft, fehler = mc_start.lies(str(tmp_path))
+    assert (herkunft, fehler) == ("erkannt", "")
+    assert [(d["befehl"], d["port"], d["oeffnen"]) for d in dienste] == [
+        ("cd backend && .venv/bin/python app.py", 5001, False), ("cd frontend && npm run dev", 5174, True)]
+
+
+@pytest.mark.parametrize("inhalt", ["{", "[]", '{"dienste":[]}', '{"dienste":[{"name":"a","befehl":""}]}',
+                                    '{"dienste":[{"name":"a","befehl":"x","port":80}]}',
+                                    '{"dienste":[{"name":"a","befehl":"x","port":4000},{"name":"b","befehl":"y","port":4000}]}'])
+def test_kaputte_startbeschreibung_wird_erklaert(tmp_path, inhalt):
+    (tmp_path / "mc-start.json").write_text(inhalt)
+    dienste, _, fehler = mc_start.lies(str(tmp_path))
+    assert not dienste and "mc-start.json" in fehler
+
+
+def freier_port():
+    import socket
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        return s.getsockname()[1]
+
+
+APP = """
+import http.server
+class A(http.server.BaseHTTPRequestHandler):
+    def do_GET(self):
+        t = repr(dict(self.headers)).encode()
+        self.send_response(200); self.send_header("Content-Length", str(len(t))); self.end_headers(); self.wfile.write(t)
+http.server.HTTPServer(("127.0.0.1", %d), A).serve_forever()
+"""
+
+
+def test_app_laeuft_hinter_der_anmeldung_und_endet_mit_stopp(web, heim):
+    port = freier_port()
+    ort = heim / "projekte" / "alpha"
+    (ort / "dienst.py").write_text(APP % port)
+    (ort / "mc-start.json").write_text(json.dumps({"dienste": [{"name": "web", "befehl": "python3 dienst.py", "port": port}]}))
+    bau = mc_sitzung.Sitzung(os.path.realpath(ort), "m", False)
+    keks = anmelden(web)
+    d = web(f"/api/s/{bau.id}/app", keks=keks)[1]
+    assert d["erlaubt"] and not d["sitzung"] and d["dienste"][0]["port"] == port
+    kennung = web(f"/api/s/{bau.id}/app", {}, keks=keks)[1]["id"]
+    assert web(f"/api/s/{bau.id}/app", {}, keks=keks)[1]["id"] == kennung, "zweimal gestartet"
+    tor = warte(lambda: web(f"/api/s/{bau.id}/app", keks=keks)[1]["port"], 20)
+
+    def hole(**kopf):
+        c = http.client.HTTPConnection("127.0.0.1", tor, timeout=10)
+        c.request("GET", "/", headers=kopf)
+        r = c.getresponse()
+        return r.status, r.read().decode()
+    assert hole()[0] == 401
+    assert hole(Cookie=keks.split("=")[0] + "=falsch")[0] == 401
+    assert hole(Cookie=keks, Host="boese.example")[0] == 403
+    code, kopf = hole(Cookie=keks + "; eigenes=1")
+    assert code == 200 and "eigenes=1" in kopf and keks.split("=", 1)[1] not in kopf, "Anmeldung an die App verraten"
+    assert f"localhost:{port}" in kopf
+    assert web(f"/api/s/{kennung}/senden", {"art": "stopp"}, keks=keks)[0] == 200
+    warte(lambda: not mc_sitzung.lebt(os.path.join(mc_sitzung.ordner(), kennung)), 15)
+    import mc
+    assert not mc._port_offen(port), "App laeuft nach dem Stopp weiter"
+    bau.ende()
+
+
+def test_app_nur_in_freigegebenen_ordnern(web, tmp_path):
+    fremd = mc_sitzung.Sitzung(str(tmp_path), "m", False)
+    keks = anmelden(web)
+    assert web(f"/api/s/{fremd.id}/app", keks=keks)[1]["erlaubt"] is False
+    assert web(f"/api/s/{fremd.id}/app", {}, keks=keks)[0] == 403
+    fremd.ende()
+
+
+def test_startregel_nur_wo_sie_gebraucht_wird(tmp_path, monkeypatch):
+    import mc
+    monkeypatch.chdir(tmp_path)
+    assert "mc-start.json" not in mc.system_prompt(True)
+    (tmp_path / "mc-start.json").write_text("{}")
+    assert "mc-start.json" in mc.system_prompt(True)

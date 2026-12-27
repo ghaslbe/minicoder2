@@ -46,7 +46,7 @@ $('abmelden').onclick = async () => { try { await hole('/api/abmelden', {}); } c
 function standText(s) {
   const st = s.stand.stand;
   if (st === 'wartet') return s.stand.typ === 'auftrag' ? ['bereit', ''] : ['wartet auf dich', 's-wartet'];
-  if (st === 'laeuft') return ['läuft', 's-laeuft'];
+  if (st === 'laeuft') return [s.art === 'app' && !s.stand.app ? 'startet' : 'läuft', 's-laeuft'];
   if (st === 'pause') return ['Pause', 's-wartet'];
   if (st === 'fertig') return s.stand.ok === false ? ['beendet, unfertig', 's-schlecht'] : ['fertig', 's-gut'];
   return st === 'gestoppt' ? ['gestoppt', ''] : ['abgebrochen', 's-schlecht'];
@@ -76,10 +76,9 @@ function zeigeListe() {
   const warten = sitzungen.filter(s => s.lebt && s.stand.stand === 'wartet' && s.stand.typ !== 'auftrag').length;
   document.title = warten ? `(${warten}) mc wartet auf dich` : 'mc';
 }
-let uebersicht = { projekte: [], neu: false };
 async function ladeListe() {
   clearTimeout(listenUhr);
-  try { uebersicht = await hole('/api/uebersicht'); sitzungen = uebersicht.sitzungen; zeigeListe(); } catch (f) { if (f.code === 401) return; }
+  try { sitzungen = (await hole('/api/uebersicht')).sitzungen; zeigeListe(); } catch (f) { if (f.code === 401) return; }
   listenUhr = setTimeout(ladeListe, document.hidden ? 15000 : 3000);
 }
 document.addEventListener('visibilitychange', () => { if (!document.hidden && !$('app').hidden) ladeListe(); });
@@ -140,11 +139,14 @@ $('verlauf').addEventListener('load', e => { if (e.target.tagName === 'IMG' && $
 function zeigeStand() {
   const s = lauf, st = s.stand, [text] = standText(s), unten = amEnde();
   $('titel').textContent = s.titel || 'Noch kein Auftrag'; $('titel').title = s.titel || '';
-  $('unter').textContent = `${s.projekt}, ${s.modell}, ${text}${s.auto ? ', selbstständig' : ''}`;
-  $('pause').hidden = !s.lebt || st.stand === 'wartet'; $('stopp').hidden = !s.lebt;
+  $('unter').textContent = s.art === 'app' ? `${s.projekt}, ${text}` : `${s.projekt}, ${s.modell}, ${text}${s.auto ? ', selbstständig' : ''}`;
+  $('pause').hidden = !s.lebt || st.stand === 'wartet' || s.art === 'app'; $('stopp').hidden = !s.lebt;
   $('pause').textContent = st.stand === 'pause' ? 'Weiter' : 'Pause';
   $('stopp').textContent = st.typ === 'auftrag' && st.stand === 'wartet' ? 'Beenden' : 'Stopp';
-  $('eingabe').hidden = !s.lebt;
+  $('eingabe').hidden = !s.lebt || s.art === 'app';
+  // Bauen und Starten schliessen sich aus: waehrend mc arbeitet, gehoeren ihm die Ports.
+  const ruht = !s.lebt || (st.stand === 'wartet' && st.typ === 'auftrag'), sicht = `${s.id}${st.stand}${st.typ || ''}${st.app ? 1 : 0}${s.lebt}`;
+  if (sicht !== appSicht) { appSicht = sicht; $('app-start').hidden = $('oeffnen').hidden = true; if (ruht || s.art === 'app') ladeApp(); }
   const frage = st.stand === 'wartet' && st.frage !== antwortet ? st : null;
   const knoepfe = frage && (frage.typ === 'freigabe' || frage.typ === 'plan');
   $('frage').hidden = !frage || frage.typ === 'auftrag';
@@ -157,6 +159,22 @@ function zeigeStand() {
     : frage.typ === 'frage' ? 'Deine Antwort' : 'Lieber anders: …';
   if (unten) $('verlauf').scrollTop = $('verlauf').scrollHeight;   // die Frage nimmt dem Verlauf Platz weg
 }
+let appSicht = '';
+async function ladeApp() {
+  const id = offen, sicht = appSicht;
+  let d; try { d = await hole(`/api/s/${id}/app`); } catch { return; }
+  if (id !== offen || sicht !== appSicht) return;
+  $('oeffnen').hidden = !d.port;
+  if (d.port) $('oeffnen').href = `${location.protocol}//${location.host.replace(/:\d+$/, '')}:${d.port}/${d.pfad}`;
+  $('app-start').hidden = !!d.sitzung || !d.erlaubt || !d.dienste.length;
+  $('app-start').title = d.dienste.map(x => `${x.name}: ${x.befehl}`).join('\n');
+  if (d.fehler && d.herkunft === 'mc-start.json') melde(d.fehler);
+}
+$('app-start').onclick = async () => {
+  $('app-start').disabled = true;
+  try { const d = await hole(`/api/s/${offen}/app`, {}); await ladeListe(); location.hash = d.id; } catch (f) { melde(f.message); }
+  $('app-start').disabled = false;
+};
 async function folge(id, ab) {
   if (abbruch) abbruch.abort();
   const meiner = abbruch = new AbortController();
@@ -183,7 +201,7 @@ async function folge(id, ab) {
 function oeffne() {
   const id = location.hash.slice(1);
   if ($('app').hidden || id === offen) return;
-  offen = id; antwortet = '';
+  offen = id; antwortet = ''; appSicht = ''; $('app-start').hidden = $('oeffnen').hidden = true;
   $('app').classList.toggle('offen', !!id); $('lauf').hidden = !id; $('leer').hidden = !!id;
   zeigeListe();
   if (id) { $('titel').textContent = ''; $('unter').textContent = 'Lädt …'; $('frage').hidden = true; zeigeReiter('verlauf'); folge(id, -1); } else if (abbruch) abbruch.abort();
@@ -229,7 +247,7 @@ async function antworte(text) {
 $('ja').onclick = () => antworte('ja');
 $('nein').onclick = () => antworte('nein');
 $('pause').onclick = async () => { const w = lauf.stand.stand === 'pause'; if (await sende(w ? 'weiter' : 'pause') && !w) melde('mc hält nach dem laufenden Schritt an.'); };
-$('stopp').onclick = () => { if ($('stopp').textContent === 'Beenden') sende('stopp'); else $('stopp-dialog').showModal(); };
+$('stopp').onclick = () => { if (lauf.art === 'app' || $('stopp').textContent === 'Beenden') sende('stopp'); else $('stopp-dialog').showModal(); };
 $('stopp-dialog').onclose = () => { if ($('stopp-dialog').returnValue === 'ja') sende('stopp'); $('stopp-dialog').returnValue = ''; };
 function wachse() { const t = $('text'); t.style.height = 'auto'; t.style.height = t.scrollHeight + 2 + 'px'; }
 $('text').oninput = wachse;
@@ -243,21 +261,30 @@ $('eingabe').onsubmit = async e => {
 };
 
 /* ---------- Neuer Auftrag ---------- */
-$('neu').onclick = () => {
-  const wahl = $('n-projekt'), vorher = wahl.value; wahl.replaceChildren();
-  uebersicht.projekte.forEach(p => wahl.append(new Option(p, 'p:' + p)));
-  if (uebersicht.neu) wahl.append(new Option('Neues Projekt …', 'neu'));
-  if ([...wahl.options].some(o => o.value === vorher)) wahl.value = vorher;
-  const geht = wahl.options.length > 0; $('n-los').disabled = !geht;
-  $('n-fehler').textContent = geht ? '' : 'Kein Projekt freigegeben. Starte mc_web.py mit --ordner oder --projekt.';
-  wahl.onchange(); $('neu-dialog').showModal(); $('n-auftrag').focus();
+let ort = '';
+async function zeigeOrdner(ziel) {
+  let d;
+  try { d = await hole(`/api/ordner?ort=${encodeURIComponent(ziel)}`); } catch (f) {
+    if (ziel) return zeigeOrdner('');
+    $('n-fehler').textContent = f.message; return;
+  }
+  ort = d.ort; $('n-ort').textContent = ort ? ort.split('/').join(' / ') : 'Freigegebene Ordner';
+  $('n-hoch').disabled = !ort || (!ort.includes('/') && !d.mehrere); $('n-name').disabled = !ort;
+  const liste = $('n-ordner'); liste.replaceChildren(); liste.scrollTop = 0;
+  for (const name of d.ordner) { const k = neu('button', '', name); k.type = 'button'; k.onclick = () => zeigeOrdner(ort ? `${ort}/${name}` : name); liste.append(k); }
+  if (!d.ordner.length) liste.append(neu('p', 'leise', ort ? 'Keine Unterordner' : 'Kein Ordner freigegeben. Starte mc_web.py mit --ordner.'));
+}
+$('n-hoch').onclick = () => zeigeOrdner(ort.includes('/') ? ort.replace(/\/[^/]*$/, '') : '');
+$('neu').onclick = async () => {
+  $('n-fehler').textContent = ''; $('neu-dialog').showModal();
+  await zeigeOrdner(localStorage.getItem('mc-ort') || ''); $('n-auftrag').focus();
 };
-$('n-projekt').onchange = () => { const n = $('n-projekt').value === 'neu'; $('n-name-feld').hidden = !n; $('n-name').required = n; };
 $('n-zu').onclick = () => $('neu-dialog').close();
 $('neu-form').onsubmit = async e => {
-  e.preventDefault(); const p = $('n-projekt').value; $('n-los').disabled = true; $('n-fehler').textContent = ''; $('n-los').textContent = 'Startet …';
+  e.preventDefault(); $('n-los').disabled = true; $('n-fehler').textContent = ''; $('n-los').textContent = 'Startet …';
   try {
-    const d = await hole('/api/start', { projekt: p.slice(2), neu: p === 'neu' ? $('n-name').value : '', auftrag: $('n-auftrag').value, auto: $('n-auto').checked });
+    const d = await hole('/api/start', { ort, neu: $('n-name').value, auftrag: $('n-auftrag').value, auto: $('n-auto').checked });
+    localStorage.setItem('mc-ort', ort);
     $('neu-dialog').close(); $('n-auftrag').value = ''; $('n-name').value = ''; await ladeListe(); location.hash = d.id;
   } catch (f) { $('n-fehler').textContent = f.message; }
   $('n-los').disabled = false; $('n-los').textContent = 'Starten';

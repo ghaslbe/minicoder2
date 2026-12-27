@@ -44,6 +44,8 @@
           <p id="unter" class="leise"></p>
         </div>
         <div class="kopf-knoepfe">
+          <a id="oeffnen" class="knopf haupt" target="_blank" rel="noopener" hidden>App öffnen</a>
+          <button id="app-start" hidden>App starten</button>
           <button id="pause">Pause</button>
           <button id="stopp" class="gefahr">Stopp</button>
         </div>
@@ -77,12 +79,13 @@
 <dialog id="neu-dialog">
   <form id="neu-form">
     <h2>Neuer Auftrag</h2>
-    <label for="n-projekt">Projekt</label>
-    <select id="n-projekt"></select>
-    <div id="n-name-feld" hidden>
-      <label for="n-name">Name des neuen Projekts</label>
-      <input id="n-name" autocomplete="off" maxlength="60">
+    <p class="feldname" id="n-ort-name">Arbeitsverzeichnis</p>
+    <div class="ordner" role="group" aria-labelledby="n-ort-name">
+      <div class="ordner-kopf"><button type="button" id="n-hoch" class="still" aria-label="Eine Ebene höher"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 19V6M6 12l6-6 6 6"/></svg></button><span id="n-ort"></span></div>
+      <div id="n-ordner" class="ordner-liste"></div>
     </div>
+    <label for="n-name">Neuer Unterordner darin (optional)</label>
+    <input id="n-name" autocomplete="off" autocapitalize="none" maxlength="62" placeholder="z.B. tetris">
     <label for="n-auftrag">Was soll gebaut werden?</label>
     <textarea id="n-auftrag" rows="5" required></textarea>
     <label class="wahl"><input type="checkbox" id="n-auto"> <span>Selbstständig arbeiten<small>Ohne Haken fragt mc vor jeder Änderung und jedem Kommando.</small></span></label>

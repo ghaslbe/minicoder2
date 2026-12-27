@@ -1535,13 +1535,39 @@ Schritt), pausieren, stoppen, neue Aufträge starten sowie Bildschirmfotos und
 Änderungen ansehen. Wird `mc_web.py` beendet, laufen die Sitzungen weiter.
 Modell und Endpunkt kommen wie immer aus `~/.mc.json` oder den Umgebungsvariablen.
 
+**Arbeitsverzeichnis und App-Start.** Bei einem neuen Auftrag wählst du den
+Ordner innerhalb von `--ordner` (mehrfach angebbar) aus oder legst einen
+Unterordner an, z.B. `./tetris`. Ist mc fertig, erscheint **App starten**:
+Backend und Frontend laufen dann als eigener Eintrag mit Ausgabe und
+Stopp-Knopf, **App öffnen** führt zur Seite. Das geht auch im Terminal:
+
+```bash
+python3 mc.py --dir ~/projekte/tetris --start
+```
+
+Was gestartet wird, steht in `mc-start.json` im Projekt. mc legt die Datei bei
+Aufträgen aus der Oberfläche selbst an, du kannst sie aber auch schreiben:
+
+```json
+{"dienste": [
+  {"name": "backend",  "befehl": "cd backend && .venv/bin/python app.py", "port": 5001},
+  {"name": "frontend", "befehl": "cd frontend && npm run dev", "port": 5173, "oeffnen": true}]}
+```
+
+Ohne diese Datei werden Vite und andere npm-Projekte, Flask, FastAPI und
+einzelne HTML-Seiten erkannt. Die Dienste laufen innerhalb derselben
+Projektgrenze wie alle Kommandos des Modells.
+
+![Tetris mit Vite und Flask, aus einem Satz gebaut und über die Oberfläche gestartet](docs/screenshots/mc-web-tetris.png)
+
 **Vom Handy über ein VPN** (WireGuard, Tailscale …): zusätzlich die
 VPN-Adresse des Rechners angeben, z.B. `--host 10.8.0.1`. Beim Aufruf über einen
 Rechnernamen auch `--name mein-mac.example`.
 
 **Zur Sicherheit:** Wer sich hier anmeldet, kann Kommandos auf dem Rechner
 freigeben. Deshalb gilt ohne `--host` nur der eigene Rechner, immer mit Passwort,
-und startbar sind nur Projekte aus `--ordner` und `--projekt`. Die Verbindung
+und startbar sind nur Projekte aus `--ordner` und `--projekt`. Gestartete Apps
+sind über die Ports 5081 bis 5099 erreichbar, ebenfalls nur für Angemeldete. Die Verbindung
 selbst ist nicht verschlüsselt, das übernimmt das VPN: nie direkt ins Internet
 stellen. Unter macOS verhindert die Projektgrenze, dass Kommandos des Modells
 sich selbst etwas freigeben; ohne diese Durchsetzung (`sandbox-exec`) ist das
@@ -1580,6 +1606,7 @@ oder Kosten. Details im Haftungsausschluss in der `LICENSE`-Datei.
 | `mc_benchmark/abnahme.py` | Abnahme-Batterie für eine Benchmark-App (8 Kern- und 3 Validierungsfälle); nutzt ein projektlokales `.venv` oder `venv` |
 | `README.md`        | Diese Datei                                  |
 | `requirements.txt` | Abhängigkeiten (keine — nur Stdlib-Hinweis)  |
+| `mc_start.py` | Liest `mc-start.json` oder erkennt, wie ein Projekt gestartet wird (`mc.py --start`) |
 | `mc_web.py`, `mc_web_ui/`, `mc_sitzung.py` | Weboberfläche für laufende Sitzungen und das Mitschreiben dafür (optional, `mc.py` läuft auch ohne) |
 | `docs/screenshots/` | Bilder für diese README (Terminal-Sitzungen von `mc.py` und `po.py`, Vergleich mit und ohne Design-Skill) |
 | `mc_skills/` | Mitgelieferte Skills, u. a. `design.md` (Gestaltungsauftrag) und `crud-personen.md` (Benchmark-Aufgabe) |

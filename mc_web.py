@@ -20,6 +20,9 @@ import json
 import os
 import re
 import secrets
+import select
+import socket
+import socketserver
 import subprocess
 import sys
 import threading
@@ -27,6 +30,7 @@ import time
 from urllib.parse import parse_qs, urlsplit
 
 import mc_sitzung
+import mc_start
 
 HIER = os.path.dirname(os.path.abspath(__file__))
 OBERFLAECHE = {"/": ("index.html", "text/html"), "/app.css": ("app.css", "text/css"),
@@ -117,7 +121,7 @@ def beschreibe(pfad):
         stand = {"stand": "abgebrochen", "zeit": stand.get("zeit")}
     return {"id": meta.get("id"), "titel": meta.get("titel") or "", "projekt": os.path.basename(meta.get("projekt") or ""),
             "modell": (meta.get("modell") or "").split("/")[-1], "auto": meta.get("auto"), "start": meta.get("start"),
-            "lebt": am_leben, "stand": stand}
+            "art": meta.get("art") or "", "lebt": am_leben, "stand": stand}
 
 
 def sitzungen():
@@ -155,6 +159,20 @@ def verlauf(pfad, ab):
     return ereignisse, ab + len(daten), gekuerzt
 
 
+def laufende_app(ort):
+    """(Sitzungs-ID, Stand) der gerade laufenden App dieses Projekts oder None."""
+    try:
+        namen = sorted((n for n in os.listdir(mc_sitzung.ordner()) if mc_sitzung.ID_MUSTER.match(n)), reverse=True)
+    except OSError:
+        return None
+    for name in namen:
+        pfad = os.path.join(mc_sitzung.ordner(), name)
+        meta = mc_sitzung.lies_json(os.path.join(pfad, "meta.json"))
+        if meta.get("art") == "app" and os.path.realpath(meta.get("projekt") or "/") == os.path.realpath(ort) and mc_sitzung.lebt(pfad):
+            return name, mc_sitzung.lies_json(os.path.join(pfad, "stand.json"))
+    return None
+
+
 def _git(ort, *args):
     r = subprocess.run(["git", "--no-pager", "-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null",
                         "-c", "core.quotePath=false", *args], cwd=ort, capture_output=True, timeout=20,
@@ -176,38 +194,70 @@ def aenderungen(pfad):
 
 
 class Projekte:
+    """Die beim Start freigegebenen Ordner. Ein Ort heisst "<Ordner>/<Unterordner>/…";
+    alles andere, auch ueber Verweise, ist nicht erreichbar."""
+
     def __init__(self, einzelne, ordner):
-        self.einzelne = [os.path.realpath(os.path.expanduser(p)) for p in einzelne]
-        self.ordner = os.path.realpath(os.path.expanduser(ordner)) if ordner else ""
+        self.wurzeln, self.einzelne = {}, set()
+        for liste, einzeln in ((ordner, False), (einzelne, True)):
+            for pfad in liste:
+                pfad = os.path.realpath(os.path.expanduser(pfad))
+                name, nr = os.path.basename(pfad) or "ordner", 2
+                while name in self.wurzeln:
+                    name, nr = f"{os.path.basename(pfad)} {nr}", nr + 1
+                self.wurzeln[name] = pfad
+                if einzeln:
+                    self.einzelne.add(name)
 
-    def alle(self):
-        gefunden = {os.path.basename(p): p for p in self.einzelne}
-        if self.ordner:
-            for name in sorted(os.listdir(self.ordner), key=str.lower):
-                pfad = os.path.join(self.ordner, name)
-                if not name.startswith(".") and os.path.isdir(pfad) and not os.path.islink(pfad):
-                    gefunden.setdefault(name, pfad)
-        return gefunden
+    def pfad(self, ort):
+        teile = str(ort or "").split("/")
+        if teile[0] not in self.wurzeln or any(not t or t.startswith(".") or "\0" in t for t in teile[1:]):
+            return ""
+        pfad = os.path.join(self.wurzeln[teile[0]], *teile[1:])
+        return pfad if os.path.isdir(pfad) and os.path.realpath(pfad) == pfad else ""
 
-    def neu(self, name):
-        if not self.ordner:
-            raise ValueError("Neue Projekte gehen nur, wenn mc_web.py mit --ordner gestartet wurde.")
+    def startbar(self, ort):
+        """Nicht der freigegebene Sammelordner selbst: sonst laegen alle Projekte
+        innerhalb der Projektgrenze eines einzigen Laufs."""
+        return bool(self.pfad(ort)) and ("/" in ort or ort in self.einzelne)
+
+    def ort(self, pfad):
+        for name, wurzel in self.wurzeln.items():
+            if pfad == wurzel or pfad.startswith(wurzel + os.sep):
+                return name + pfad[len(wurzel):]
+        return ""
+
+    def liste(self, ort):
+        if not ort:
+            return sorted(self.wurzeln, key=str.lower)
+        pfad = self.pfad(ort)
+        if not pfad:
+            raise ValueError("Diesen Ordner gibt es nicht.")
+        with os.scandir(pfad) as eintraege:
+            return sorted((e.name for e in eintraege if e.is_dir(follow_symlinks=False) and not e.name.startswith(".")
+                           and e.name not in ("node_modules", "__pycache__", "venv")), key=str.lower)[:500]
+
+    def neu(self, ort, name):
+        name = name.strip().removeprefix("./")
         if not NAME_MUSTER.match(name):
-            raise ValueError("Der Projektname darf nur Buchstaben, Ziffern, Leerzeichen, - und _ enthalten.")
-        pfad = os.path.join(self.ordner, name.strip())
+            raise ValueError("Der Ordnername darf nur Buchstaben, Ziffern, Leerzeichen, - und _ enthalten.")
+        eltern = self.pfad(ort)
+        if not eltern:
+            raise ValueError("Diesen Ordner gibt es nicht.")
         try:
-            os.mkdir(pfad)
+            os.mkdir(os.path.join(eltern, name))
         except FileExistsError:
-            raise ValueError("Ein Projekt mit diesem Namen gibt es schon.") from None
-        return pfad
+            raise ValueError("Diesen Unterordner gibt es schon. Waehle ihn in der Liste aus.") from None
+        return f"{ort}/{name}"
 
 
-def starte_lauf(pfad, auftrag, auto):
-    """Startet mc.py losgeloest von diesem Server; liefert die Sitzungs-ID."""
+def starte_lauf(pfad, auftrag, auto, app=False):
+    """Startet mc.py losgeloest von diesem Server; liefert die Sitzungs-ID.
+    app=True startet das fertige Projekt statt eines Auftrags."""
     kennung = mc_sitzung.neue_id()
     os.makedirs(mc_sitzung.ordner(), mode=0o700, exist_ok=True)
     ausgabe = os.path.join(mc_sitzung.ordner(), f".start-{kennung}.log")
-    befehl = [sys.executable, "-u", os.path.join(HIER, "mc.py"), "--dir", pfad] + (["--yes"] if auto else [])
+    befehl = [sys.executable, "-u", os.path.join(HIER, "mc.py"), "--dir", pfad] + (["--start", "--yes"] if app else ["--yes"] if auto else [])
     umgebung = {**os.environ, "MC_FERN": kennung, "MC_FERN_AUFTRAG": auftrag, "MC_SITZUNG": "1"}
     with open(os.open(ausgabe, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w") as f:
         prozess = subprocess.Popen(befehl, stdin=subprocess.DEVNULL, stdout=f, stderr=subprocess.STDOUT,
@@ -231,7 +281,160 @@ def starte_lauf(pfad, auftrag, auto):
         os.unlink(ausgabe)
 
 
+# --------------------------- Laufende Apps erreichbar machen ---------------------------
+
+class Durchreiche(socketserver.BaseRequestHandler):
+    """Reicht eine Verbindung an die App auf 127.0.0.1 weiter, aber nur fuer
+    Angemeldete. So muss die App selbst nicht im Netz lauschen. Je Verbindung
+    eine Anfrage, damit die Anmeldung immer geprueft und nie weitergegeben wird."""
+
+    def handle(self):
+        try:
+            self._handle()
+        except OSError:
+            pass
+
+    def _absage(self, code, text):
+        inhalt = text.encode()
+        self.request.sendall(f"HTTP/1.1 {code}\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: {len(inhalt)}"
+                             "\r\nConnection: close\r\n\r\n".encode() + inhalt)
+
+    def _handle(self):
+        self.request.settimeout(20)
+        daten = b""
+        while b"\r\n\r\n" not in daten:
+            stueck = self.request.recv(65536)
+            if not stueck or len(daten) > 100_000:
+                return
+            daten += stueck
+        kopf, rest = daten.split(b"\r\n\r\n", 1)
+        zeilen = kopf.decode("latin-1").split("\r\n")
+        felder = [z.split(":", 1) for z in zeilen[1:] if ":" in z]
+        felder = [(n.strip(), w.strip()) for n, w in felder]
+        host = next((w for n, w in felder if n.lower() == "host"), "")
+        if not host_ok(host, self.server.namen):
+            return self._absage("403 Forbidden", "Dieser Name ist nicht freigegeben.")
+        kekse = [k.strip() for n, w in felder if n.lower() == "cookie" for k in w.split(";") if k.strip()]
+        eigene = self.server.cookie + "="
+        if not any(k.startswith(eigene) and self.server.anmeldungen.gilt(k[len(eigene):]) for k in kekse):
+            return self._absage("401 Unauthorized", "Bitte zuerst in der mc-Oberflaeche anmelden.")
+        ziel, aufwertung = f"localhost:{self.server.ziel}", any(n.lower() == "upgrade" for n, _ in felder)
+        neu = [zeilen[0], f"Host: {ziel}"]
+        for n, w in felder:
+            klein = n.lower()
+            if klein in ("host", "cookie", "keep-alive") or (klein == "connection" and not aufwertung):
+                continue
+            if klein == "origin" and urlsplit(w).netloc == host:
+                w = f"http://{ziel}"
+            neu.append(f"{n}: {w}")
+        fremde = [k for k in kekse if not k.startswith(eigene)]
+        if fremde:
+            neu.append("Cookie: " + "; ".join(fremde))
+        if not aufwertung:
+            neu.append("Connection: close")
+        app = self._verbinde()
+        if app is None:
+            return self._absage("502 Bad Gateway", "Die App antwortet nicht. Laeuft sie noch?")
+        with app:
+            app.sendall("\r\n".join(neu).encode("latin-1") + b"\r\n\r\n" + rest)
+            for s in (app, self.request):
+                s.settimeout(60)
+            offen = [app, self.request]
+            while app in offen:
+                bereit, _, _ = select.select(offen, [], [], 3600)
+                if not bereit:
+                    return
+                for quelle in bereit:
+                    stueck = quelle.recv(65536)
+                    if stueck:
+                        (self.request if quelle is app else app).sendall(stueck)
+                    else:
+                        offen.remove(quelle)
+                        if quelle is self.request:
+                            return
+
+    def _verbinde(self):
+        for host in ("127.0.0.1", "::1"):      # Vite lauscht oft nur auf ::1
+            try:
+                return socket.create_connection((host, self.server.ziel), timeout=5)
+            except OSError:
+                pass
+        return None
+
+
+class DurchreicheServer(socketserver.ThreadingTCPServer):
+    daemon_threads = True
+    allow_reuse_address = True
+
+    def __init__(self, adresse, ziel, cookie, anmeldungen, namen):
+        if ":" in adresse[0]:
+            self.address_family = socket.AF_INET6
+        self.ziel, self.cookie, self.anmeldungen, self.namen = ziel, cookie, anmeldungen, namen
+        super().__init__(adresse, Durchreiche)
+
+    def handle_error(self, request, client_address):
+        pass
+
+
+class Apps:
+    """Vergibt je laufender App einen Port gleich hinter dem der Oberflaeche."""
+
+    def __init__(self, hosts, port, anmeldungen, namen):
+        self.hosts, self.port, self.anmeldungen, self.namen = hosts, port, anmeldungen, namen
+        self._offen, self._schloss = {}, threading.Lock()
+
+    def port_fuer(self, kennung, ziel):
+        with self._schloss:
+            for alt in [k for k in self._offen if not mc_sitzung.lebt(os.path.join(mc_sitzung.ordner(), k))]:
+                self._schliesse(alt)
+            if kennung in self._offen:
+                return self._offen[kennung][0]
+            for port in range(self.port + 1, self.port + 20):
+                if any(port == p for p, _ in self._offen.values()):
+                    continue
+                server = []
+                try:
+                    for host in self.hosts:
+                        server.append(DurchreicheServer((host, port), ziel, cookie_name(self.port), self.anmeldungen, self.namen))
+                except OSError:
+                    for s in server:
+                        s.server_close()
+                    continue
+                for s in server:
+                    threading.Thread(target=s.serve_forever, daemon=True).start()
+                self._offen[kennung] = (port, server)
+                return port
+        return 0
+
+    def _schliesse(self, kennung):
+        for s in self._offen.pop(kennung)[1]:
+            s.shutdown()
+            s.server_close()
+
+    def ende(self):
+        with self._schloss:
+            for kennung in list(self._offen):
+                self._schliesse(kennung)
+
+
 # ------------------------------------ Server ------------------------------------
+
+def cookie_name(port):
+    return f"mc_web_{port}"
+
+
+def host_ok(kopf, namen):
+    """Nur IP-Adressen, localhost und ausdruecklich genannte Namen. Sonst koennte
+    eine fremde Webseite ihren Namen auf diese Adresse umbiegen."""
+    try:
+        name = (urlsplit("//" + (kopf or "")).hostname or "").lower()
+        if name == "localhost" or name in namen:
+            return True
+        ipaddress.ip_address(name)
+        return True
+    except ValueError:
+        return False
+
 
 class Anfrage(http.server.BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
@@ -269,19 +472,10 @@ class Anfrage(http.server.BaseHTTPRequestHandler):
 
     # ---- Pruefungen ----
     def _host_ok(self):
-        """Nur IP-Adressen, localhost und ausdruecklich genannte Namen. Sonst
-        koennte eine fremde Webseite ihren Namen auf diese Adresse umbiegen."""
-        name = (urlsplit("//" + (self.headers.get("Host") or "")).hostname or "").lower()
-        if name == "localhost" or name in self.server.namen:
-            return True
-        try:
-            ipaddress.ip_address(name)
-            return True
-        except ValueError:
-            return False
+        return host_ok(self.headers.get("Host"), self.server.namen)
 
     def _cookie_name(self):
-        return f"mc_web_{self.server.server_address[1]}"
+        return cookie_name(self.server.server_address[1])
 
     def _marke(self):
         try:
@@ -321,9 +515,17 @@ class Anfrage(http.server.BaseHTTPRequestHandler):
         if not self._angemeldet():
             return self._fehler(401, "Bitte anmelden.")
         if teile.path == "/api/uebersicht":
-            return self._json({"sitzungen": sitzungen(), "projekte": list(self.server.projekte.alle()),
-                               "neu": bool(self.server.projekte.ordner)})
-        m = re.fullmatch(r"/api/s/([0-9a-f-]+)/(verlauf|aenderungen|bild/(\d{1,6})\.png)", teile.path)
+            return self._json({"sitzungen": sitzungen()})
+        if teile.path == "/api/ordner":
+            ort = parse_qs(teile.query).get("ort", [""])[0]
+            if not ort and len(self.server.projekte.wurzeln) == 1:
+                ort = next(iter(self.server.projekte.wurzeln))
+            try:
+                return self._json({"ort": ort, "ordner": self.server.projekte.liste(ort), "mehrere": len(self.server.projekte.wurzeln) > 1,
+                                   "startbar": self.server.projekte.startbar(ort)})
+            except (ValueError, OSError) as e:
+                return self._fehler(400, str(e) if isinstance(e, ValueError) else "Dieser Ordner ist nicht lesbar.")
+        m = re.fullmatch(r"/api/s/([0-9a-f-]+)/(verlauf|aenderungen|app|bild/(\d{1,6})\.png)", teile.path)
         pfad = sitzung_pfad(m.group(1)) if m else ""
         if not pfad:
             return self._fehler(404, "Diese Sitzung gibt es nicht (mehr).")
@@ -333,12 +535,29 @@ class Anfrage(http.server.BaseHTTPRequestHandler):
                     return self._sende(200, f.read(), "image/png")
             except OSError:
                 return self._fehler(404, "Dieses Bild gibt es nicht.")
+        if m.group(2) == "app":
+            return self._app(pfad)
         if m.group(2) == "aenderungen":
             try:
                 return self._json(aenderungen(pfad))
             except (OSError, subprocess.SubprocessError):
                 return self._fehler(500, "Der Vergleich mit Git ist fehlgeschlagen.")
         return self._verlauf(pfad, parse_qs(teile.query))
+
+    def _app(self, pfad):
+        """Was sich im Projekt dieser Sitzung starten laesst und was davon laeuft."""
+        ort = mc_sitzung.lies_json(os.path.join(pfad, "meta.json")).get("projekt") or ""
+        dienste, herkunft, fehler = mc_start.lies(ort) if os.path.isdir(ort) else ([], "", "Den Projektordner gibt es nicht mehr.")
+        antwort = {"dienste": dienste, "herkunft": herkunft, "fehler": fehler, "sitzung": "", "port": 0, "pfad": "",
+                   "erlaubt": self.server.projekte.startbar(self.server.projekte.ort(os.path.realpath(ort)))}
+        laufend = laufende_app(ort)
+        if laufend:
+            kennung, stand = laufend
+            antwort["sitzung"] = kennung
+            haupt = next((d for d in stand.get("app") or [] if d.get("oeffnen") and d.get("port")), None)
+            if haupt:
+                antwort.update(port=self.server.apps.port_fuer(kennung, haupt["port"]), pfad=haupt.get("pfad") or "")
+        return self._json(antwort)
 
     def _verlauf(self, pfad, frage):
         """Wartet bis zu 20 s auf etwas Neues, damit die Seite nicht staendig fragt."""
@@ -386,10 +605,12 @@ class Anfrage(http.server.BaseHTTPRequestHandler):
             return self._json({"ok": True}, kopf=[("Set-Cookie", f"{self._cookie_name()}=; Max-Age=0; Path=/; HttpOnly; SameSite=Strict")])
         if self.path == "/api/start":
             return self._start(daten)
-        m = re.fullmatch(r"/api/s/([0-9a-f-]+)/senden", self.path)
+        m = re.fullmatch(r"/api/s/([0-9a-f-]+)/(senden|app)", self.path)
         pfad = sitzung_pfad(m.group(1)) if m else ""
         if not pfad:
             return self._fehler(404, "Diese Sitzung gibt es nicht (mehr).")
+        if m.group(2) == "app":
+            return self._app_starten(pfad)
         art, text = daten.get("art"), str(daten.get("text") or "")
         if art not in ("hinweis", "antwort", "pause", "weiter", "stopp") or len(text) > MAX_AUFTRAG:
             return self._fehler(400, "Unbekannte Nachricht.")
@@ -414,33 +635,47 @@ class Anfrage(http.server.BaseHTTPRequestHandler):
         auftrag = str(daten.get("auftrag") or "").strip()
         if not auftrag or len(auftrag) > MAX_AUFTRAG or "\0" in auftrag:
             return self._fehler(400, "Bitte einen Auftrag eingeben.")
+        projekte = self.server.projekte
         try:
-            if daten.get("neu"):
-                pfad = self.server.projekte.neu(str(daten["neu"]).strip())
-            else:
-                pfad = self.server.projekte.alle().get(str(daten.get("projekt") or ""))
-            if not pfad:
-                return self._fehler(400, "Bitte ein Projekt auswaehlen.")
-            self._json({"id": starte_lauf(pfad, auftrag, bool(daten.get("auto")))})
+            ort = str(daten.get("ort") or "")
+            if str(daten.get("neu") or "").strip():
+                ort = projekte.neu(ort, str(daten["neu"]))
+            if not projekte.startbar(ort):
+                return self._fehler(400, "Bitte einen Ordner auswaehlen oder einen neuen Unterordner angeben.")
+            self._json({"id": starte_lauf(projekte.pfad(ort), auftrag, bool(daten.get("auto")))})
         except (ValueError, OSError) as e:
             self._fehler(400, str(e))
+
+    def _app_starten(self, pfad):
+        ort = os.path.realpath(mc_sitzung.lies_json(os.path.join(pfad, "meta.json")).get("projekt") or "/")
+        if not self.server.projekte.startbar(self.server.projekte.ort(ort)):
+            return self._fehler(403, "Dieses Projekt liegt nicht in einem freigegebenen Ordner (--ordner oder --projekt).")
+        with self.server.start_schloss:         # Doppelklick startet nicht zweimal
+            laufend = laufende_app(ort)
+            try:
+                self._json({"id": laufend[0] if laufend else starte_lauf(ort, "", True, app=True)})
+            except (ValueError, OSError) as e:
+                self._fehler(400, str(e))
 
 
 class Server(http.server.ThreadingHTTPServer):
     daemon_threads = True
 
-    def __init__(self, adresse, projekte, namen=(), anmeldungen=None):
+    def __init__(self, adresse, projekte, namen=(), anmeldungen=None, apps=None):
         if ":" in adresse[0]:
-            self.address_family = __import__("socket").AF_INET6
+            self.address_family = socket.AF_INET6
         super().__init__(adresse, Anfrage)
+        self.start_schloss = threading.Lock()
         self.projekte = projekte
         self.namen = {n.lower() for n in namen}
         self.anmeldungen = anmeldungen or Anmeldungen()
+        self.apps = apps or Apps([adresse[0]], self.server_address[1], self.anmeldungen, self.namen)
 
 
 def main():
     ap = argparse.ArgumentParser(description="Weboberflaeche fuer laufende mc.py-Sitzungen")
-    ap.add_argument("--ordner", default="", help="Ordner, dessen Unterordner als Projekte waehlbar sind")
+    ap.add_argument("--ordner", action="append", default=[],
+                    help="Ordner, in dem Projekte gewaehlt und angelegt werden duerfen (mehrfach moeglich)")
     ap.add_argument("--projekt", action="append", default=[], help="einzelnes Projekt freigeben (mehrfach moeglich)")
     ap.add_argument("--host", action="append", default=[],
                     help="zusaetzliche Adresse, z.B. die VPN-Adresse dieses Rechners (Standard: nur 127.0.0.1)")
@@ -457,7 +692,7 @@ def main():
         setze_passwort(eins)
         print("Passwort gespeichert. Ein laufendes mc_web.py bitte neu starten, damit alte Anmeldungen enden.")
         return
-    for pfad in [*args.projekt, *([args.ordner] if args.ordner else [])]:
+    for pfad in [*args.projekt, *args.ordner]:
         if not os.path.isdir(os.path.expanduser(pfad)):
             raise SystemExit(f"Diesen Ordner gibt es nicht: {pfad}")
     if not mc_sitzung.lies_json(einstellungen_pfad()).get("passwort"):
@@ -465,10 +700,11 @@ def main():
         setze_passwort(passwort)
         print(f"Dein Passwort (wird nur jetzt gezeigt): {passwort}\nEigenes setzen: python3 mc_web.py --passwort\n")
     projekte, anmeldungen = Projekte(args.projekt, args.ordner), Anmeldungen()
-    server = []
-    for host in dict.fromkeys(["127.0.0.1", *args.host]):
+    server, hosts = [], list(dict.fromkeys(["127.0.0.1", *args.host]))
+    apps = Apps(hosts, args.port, anmeldungen, {n.lower() for n in args.name})
+    for host in hosts:
         try:
-            server.append(Server((host, args.port), projekte, args.name, anmeldungen))
+            server.append(Server((host, args.port), projekte, args.name, anmeldungen, apps))
         except OSError as e:
             raise SystemExit(f"{host}:{args.port} ist nicht nutzbar: {e}")
         print(f"mc im Browser: http://{f'[{host}]' if ':' in host else host}:{args.port}")
