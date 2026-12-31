@@ -182,9 +182,25 @@ function zeigeStand() {
   }
   $('text').placeholder = !s.lebt ? 'Hier weitermachen: nächster Auftrag' : !frage ? 'Zusatz zum laufenden Auftrag' : frage.typ === 'auftrag' ? 'Nächster Auftrag'
     : frage.typ === 'frage' ? 'Deine Antwort' : 'Lieber anders: …';
+  zeigePruefen();
   zeigeTut();
   if (unten) $('verlauf').scrollTop = $('verlauf').scrollHeight;   // die Frage nimmt dem Verlauf Platz weg
 }
+/* Der Schalter "Gruendlich pruefen". Laeuft die Sitzung, gilt er sofort; ist sie zu Ende, geht er mit dem
+   naechsten Auftrag mit. Laeufe mit aelterem mc.py (check fehlt) lassen sich nicht umschalten. */
+let gewuenscht = {};
+function zeigePruefen() {
+  const ist = lauf.check, soll = gewuenscht[lauf.id];
+  if (lauf.lebt && soll === ist) delete gewuenscht[lauf.id];
+  $('pruefen-zeile').hidden = lauf.lebt && typeof ist !== 'boolean';
+  $('pruefen').checked = gewuenscht[lauf.id] ?? ist ?? true;
+}
+$('pruefen').onchange = async () => {
+  const id = offen, an = $('pruefen').checked; gewuenscht[id] = an;
+  if (!lauf.lebt) return;
+  const ok = await sende('check', an ? 'an' : 'aus');
+  if (!ok && gewuenscht[id] === an) { delete gewuenscht[id]; if (id === offen) zeigePruefen(); }
+};
 /* Was gerade passiert, solange nichts Neues im Verlauf erscheint. */
 let letzteAusgabe = 0;
 function zeigeTut() {
@@ -446,7 +462,7 @@ $('loesch-dialog').onclose = async () => {
 };
 async function macheWeiter(text, danach = false) {
   const id = offen;
-  try { await hole(`/api/s/${id}/weiter`, { text, danach }); } catch (f) {
+  try { await hole(`/api/s/${id}/weiter`, { text, danach, check: $('pruefen').checked }); delete gewuenscht[id]; } catch (f) {
     if (f.daten?.laeuft) return !!await loeseBelegt(f.daten.laeuft, text, () => macheWeiter(text, true));
     melde(f.message); return false;
   }
@@ -517,7 +533,8 @@ $('lauf').ondrop = e => { e.preventDefault(); $('lauf').classList.remove('zieht'
 $('n-anhang').onclick = () => waehle(dateien => { for (const d of dateien) { neueDateien.push(d); const c = chip($('n-anhaenge'), d.name, groesse(d.size), () => { neueDateien = neueDateien.filter(x => x !== d); c.weg(); }); } });
 
 /* ---------- Neuer Auftrag ---------- */
-let ort = '';
+let ort = '', pruefenGewaehlt = false;
+$('n-pruefen').onchange = () => { pruefenGewaehlt = true; };
 async function zeigeOrdner(ziel) {
   let d;
   try { d = await hole(`/api/ordner?ort=${encodeURIComponent(ziel)}`); } catch (f) {
@@ -525,6 +542,7 @@ async function zeigeOrdner(ziel) {
     $('n-fehler').textContent = f.message; return;
   }
   ort = d.ort; $('n-ort').textContent = ort ? ort.split('/').join(' / ') : 'Freigegebene Ordner';
+  if (!pruefenGewaehlt) $('n-pruefen').checked = d.check ?? true;       // was in mc.json steht, sonst an
   $('n-hoch').disabled = !ort || (!ort.includes('/') && !d.mehrere); $('n-name').disabled = !ort; $('n-konf').hidden = !d.startbar;
   const liste = $('n-ordner'); liste.replaceChildren(); liste.scrollTop = 0;
   for (const name of d.ordner) { const k = neu('button', '', name); k.type = 'button'; k.onclick = () => zeigeOrdner(ort ? `${ort}/${name}` : name); liste.append(k); }
@@ -572,7 +590,7 @@ $('konf-form').onsubmit = async e => {
 };
 $('n-hoch').onclick = () => zeigeOrdner(ort.includes('/') ? ort.replace(/\/[^/]*$/, '') : '');
 $('neu').onclick = async () => {
-  $('n-fehler').textContent = ''; $('neu-dialog').showModal();
+  $('n-fehler').textContent = ''; pruefenGewaehlt = false; $('neu-dialog').showModal();
   await zeigeOrdner(localStorage.getItem('mc-ort') || ''); $('n-auftrag').focus();
 };
 $('n-zu').onclick = () => $('neu-dialog').close();
@@ -587,7 +605,7 @@ $('neu-form').onsubmit = async e => {
       for (const datei of [...neueDateien]) fertig.push(await ladeHoch(datei, `ort=${encodeURIComponent(ziel)}`, p => { $('n-los').textContent = `Lädt hoch, ${p} %`; }));
       auftrag += `\n\n${dateiText(fertig)}`;
     }
-    const start = { ort: ziel, neu: $('n-name').value, auftrag, auto: $('n-auto').checked };
+    const start = { ort: ziel, neu: $('n-name').value, auftrag, auto: $('n-auto').checked, check: $('n-pruefen').checked };
     let d;
     try { d = await hole('/api/start', start); } catch (f) {
       if (!f.daten?.laeuft) throw f;

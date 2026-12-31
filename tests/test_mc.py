@@ -2987,3 +2987,42 @@ def test_fehlendes_ziel_in_formular_mit_feld_name_nennt_vorhandenes():
         f.write("<!doctype html><title>T</title><form><input name=name><input name=title><button type=button>Los</button></form>")
     ok, msg = mc.do_browser_check({"path": "seite.html", "steps": [{"do": "click", "target": "Gibtsnicht"}]})
     assert not ok and "nicht gefunden. Vorhanden:" in msg and "los" in msg, msg
+
+
+def test_gruendlich_pruefen_gilt_auch_mitten_im_lauf(monkeypatch, capsys):
+    """Ohne Check-Modus gestartet, waehrend der letzten Antwort eingeschaltet."""
+    class Sitzung:
+        check, fern, umgelegt = False, True, False
+
+        def neuer_check(self):
+            neu, self.umgelegt = self.umgelegt, False
+            return True if neu else None
+
+        def __getattr__(self, name):
+            return lambda *a, **k: None
+    s = Sitzung()
+    monkeypatch.setattr(mc, "SITZUNG", s)
+    monkeypatch.setattr(mc, "GIT_ROLLBACK", False)
+    monkeypatch.setattr(mc, "AUTO_YES", True)
+    monkeypatch.setattr(mc, "CHECK", False)
+    monkeypatch.setattr(mc, "CHECK_PLAN", "")
+    monkeypatch.setattr(mc, "LAST_REASONING_CHARS", 0)
+    folge = iter([_HTML_SCHREIBEN, _FERTIG, _PRUEFEN] + [_FERTIG] * 8)
+
+    def antwort(messages, model):
+        text = next(folge)
+        s.umgelegt = s.umgelegt or text == _FERTIG and not mc.CHECK
+        return text
+    monkeypatch.setattr(mc, "chat_stream", antwort)
+    monkeypatch.setattr(mc, "_find_browser", lambda: "")
+    assert mc.run_task([{"role": "system", "content": "sys"}, {"role": "user", "content": "aufgabe"}], "m") == "fertig"
+    assert "FINISH ABGELEHNT (Check-Modus)" in capsys.readouterr().out and mc.CHECK
+
+
+def test_aus_heisst_aus(monkeypatch):
+    """Real gefunden: MC_NET=aus liess das Internet eingeschaltet."""
+    for wort in ("aus", "Off", "nein", "0", " false "):
+        assert not mc._truthy(wort), wort
+    assert all(mc._truthy(w) for w in ("an", "on", "ja", "1", "true"))
+    monkeypatch.setenv("MC_NET", "aus")
+    assert not mc._truthy(mc._setting("MC_NET", "net", True))

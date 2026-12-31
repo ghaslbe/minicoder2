@@ -1355,6 +1355,11 @@ Schritt), pausieren, stoppen, neue Aufträge starten sowie Bildschirmfotos und
 Änderungen ansehen. Wird `mc_web.py` beendet, laufen die Sitzungen weiter.
 Modell und Endpunkt kommen wie immer aus `~/.mc.json` oder den Umgebungsvariablen.
 
+**Gründlich prüfen:** Der Schalter beim Eingabefeld und beim neuen Auftrag ist
+der Check-Modus (`--check`): mc muss das Ergebnis ausprobieren, bevor es fertig
+meldet. Er ist an, außer die `mc.json` des Ordners sagt etwas anderes, und gilt
+für diese Sitzung. Umlegen wirkt sofort, auch mitten in einem Auftrag.
+
 Die Liste links lässt sich mit dem Knopf oben links einklappen, der Browser merkt
 sich das. Eingeklappt zeigt eine Zahl am Knopf, wie viele Läufe auf dich warten.
 

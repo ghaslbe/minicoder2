@@ -116,8 +116,9 @@ class _Antwort(Exception):
 
 
 class Sitzung:
-    def __init__(self, projekt, modell, auto, fern="", auftrag="", app=False, weiter=False):
-        """weiter=True setzt die beendete Sitzung mit der ID 'fern' fort."""
+    def __init__(self, projekt, modell, auto, fern="", auftrag="", app=False, weiter=False, check=None):
+        """weiter=True setzt die beendete Sitzung mit der ID 'fern' fort.
+        check = Check-Modus dieser Sitzung, None = laesst sich nicht umschalten."""
         os.makedirs(ordner(), mode=0o700, exist_ok=True)
         self.id = fern if ID_MUSTER.match(fern) else neue_id()
         self.pfad = os.path.join(ordner(), self.id)
@@ -138,6 +139,7 @@ class Sitzung:
         self._schloss = threading.RLock()
         self._puffer = ""
         self._laenge = 0
+        self.check, self._check_neu = check, False
         self._hinweise = [auftrag] if auftrag.strip() else []
         self._antworten = {}
         self._frage = ""
@@ -153,7 +155,7 @@ class Sitzung:
                                    os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600), "a", encoding="utf-8")
         schreibe_json(os.path.join(self.pfad, "meta.json"), {
             **alt, **({"fortgesetzt": time.time()} if weiter else {"start": time.time()}), "id": self.id, "projekt": projekt, "modell": modell, "auto": bool(auto),
-            "fern": fern, "pid": os.getpid(),
+            "fern": fern, "pid": os.getpid(), "check": check,
             **({"titel": " ".join(auftrag.split())[:200]} if auftrag.strip() and not alt.get("titel") else {}),
             **({"art": "app", "titel": "App: " + os.path.basename(projekt)} if app else {})})
         if weiter:
@@ -330,6 +332,9 @@ class Sitzung:
                     self._antworten[self._frage] = text
                     if self._wartet and self._signal_ok:
                         os.kill(os.getpid(), signal.SIGUSR1)
+                elif art == "check" and self.check is not None and text in ("an", "aus"):
+                    self.setze_check(text == "an")
+                    self._check_neu = True
                 elif art == "pause":
                     self._pause = True
                 elif art == "weiter":
@@ -436,10 +441,31 @@ class Sitzung:
         self.ereignis("info", text="Weiter")
         self._setze("laeuft")
 
+    def _merke(self, **felder):
+        with self._schloss:         # Titel und Schalter kommen aus verschiedenen Faeden
+            ort = os.path.join(self.pfad, "meta.json")
+            schreibe_json(ort, {**lies_json(ort), **felder})
+
+    def setze_check(self, an):
+        """Haelt den Check-Modus dieser Sitzung fest, damit die Oberflaeche ihn zeigt."""
+        if self.check is None or an == self.check:
+            return
+        self.check = an
+        try:
+            self._merke(check=an)
+        except OSError:
+            pass
+        self.ereignis("info", text="Gründlich prüfen " + ("eingeschaltet" if an else "ausgeschaltet"))
+
+    def neuer_check(self):
+        """Der in der Oberflaeche umgeschaltete Modus, einmalig; sonst None."""
+        with self._schloss:
+            neu, self._check_neu = self._check_neu, False
+        return self.check if neu else None
+
     def titel(self, text):
-        meta = lies_json(os.path.join(self.pfad, "meta.json"))
-        if not meta.get("titel"):
-            schreibe_json(os.path.join(self.pfad, "meta.json"), {**meta, "titel": " ".join(text.split())[:200]})
+        if not lies_json(os.path.join(self.pfad, "meta.json")).get("titel"):
+            self._merke(titel=" ".join(text.split())[:200])
         self.ereignis("auftrag", text=text)
 
     def app(self, dienste):
@@ -501,13 +527,13 @@ def _aufraeumen(eigene):
             shutil.rmtree(pfad, ignore_errors=True)
 
 
-def starte(projekt, modell, auto, app=False):
+def starte(projekt, modell, auto, app=False, check=None):
     """Liefert eine Sitzung oder None (abgeschaltet, nicht moeglich)."""
     if fcntl is None or os.environ.get("MC_SITZUNG", "1").lower() in ("0", "false", "aus", "off", "no", "nein"):
         return None
     try:
         return Sitzung(projekt, modell, auto, fern=os.environ.pop("MC_FERN", ""),
-                       auftrag=os.environ.pop("MC_FERN_AUFTRAG", ""), app=app,
+                       auftrag=os.environ.pop("MC_FERN_AUFTRAG", ""), app=app, check=check,
                        weiter=bool(os.environ.pop("MC_FERN_WEITER", "")))
     except OSError:
         return None

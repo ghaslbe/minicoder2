@@ -126,7 +126,7 @@ def beschreibe(pfad):
     if not am_leben and stand.get("stand") not in ("fertig", "gestoppt"):
         stand = {"stand": "abgebrochen", "zeit": stand.get("zeit")}
     return {"id": meta.get("id"), "titel": meta.get("titel") or "", "projekt": os.path.basename(meta.get("projekt") or ""),
-            "modell": (meta.get("modell") or "").split("/")[-1], "auto": meta.get("auto"), "start": meta.get("start"),
+            "modell": (meta.get("modell") or "").split("/")[-1], "auto": meta.get("auto"), "check": meta.get("check"), "start": meta.get("start"),
             "zuletzt": meta.get("fortgesetzt") or meta.get("start"),
             "art": meta.get("art") or "", "lebt": am_leben, "stand": stand}
 
@@ -336,16 +336,22 @@ def speichere_upload(projekt, name, strom, laenge):
             os.unlink(teil)
 
 
-def starte_lauf(pfad, auftrag, auto, app=False, weiter=""):
+def _janein(wert):
+    return wert if isinstance(wert, bool) else None
+
+
+def starte_lauf(pfad, auftrag, auto, app=False, weiter="", check=None):
     """Startet mc.py losgeloest von diesem Server; liefert die Sitzungs-ID.
     app=True startet das fertige Projekt statt eines Auftrags, weiter=<ID>
-    setzt eine beendete Sitzung fort."""
+    setzt eine beendete Sitzung fort. check: gruendlich pruefen ja/nein, None =
+    wie es fuer den Ordner oder allgemein eingestellt ist."""
     kennung, beginn = weiter or mc_sitzung.neue_id(), time.time()
     os.makedirs(mc_sitzung.ordner(), mode=0o700, exist_ok=True)
     ausgabe = os.path.join(mc_sitzung.ordner(), f".start-{kennung}.log")
     befehl = [sys.executable, "-u", os.path.join(HIER, "mc.py"), "--dir", pfad] + (["--start", "--yes"] if app else ["--yes"] if auto else [])
     umgebung = {**mc_konf.umgebung_fuer(pfad, os.environ), "MC_FERN": kennung, "MC_FERN_AUFTRAG": auftrag, "MC_SITZUNG": "1",
-                "MC_FERN_WEITER": "1" if weiter else ""}
+                "MC_FERN_WEITER": "1" if weiter else "",
+                **({} if check is None else {"MC_CHECK": "1" if check else "0"})}
     with open(os.open(ausgabe, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w") as f:
         prozess = subprocess.Popen(befehl, stdin=subprocess.DEVNULL, stdout=f, stderr=subprocess.STDOUT,
                                    env=umgebung, start_new_session=True)
@@ -611,8 +617,9 @@ class Anfrage(http.server.BaseHTTPRequestHandler):
             if not ort and len(self.server.projekte.wurzeln) == 1:
                 ort = next(iter(self.server.projekte.wurzeln))
             try:
-                return self._json({"ort": ort, "ordner": self.server.projekte.liste(ort), "mehrere": len(self.server.projekte.wurzeln) > 1,
-                                   "startbar": self.server.projekte.startbar(ort), "max_mb": self.server.max_mb})
+                liste, startbar = self.server.projekte.liste(ort), self.server.projekte.startbar(ort)
+                return self._json({"ort": ort, "ordner": liste, "mehrere": len(self.server.projekte.wurzeln) > 1, "startbar": startbar,
+                                   "check": mc_konf.lies(self.server.projekte.pfad(ort))[0].get("check") if startbar else None, "max_mb": self.server.max_mb})
             except (ValueError, OSError) as e:
                 return self._fehler(400, str(e) if isinstance(e, ValueError) else "Dieser Ordner ist nicht lesbar.")
         if teile.path == "/api/konf":
@@ -763,7 +770,7 @@ class Anfrage(http.server.BaseHTTPRequestHandler):
         if m.group(2) == "app":
             return self._app_starten(pfad)
         if m.group(2) == "weiter":
-            return self._weiter(pfad, str(daten.get("text") or "").strip(), bool(daten.get("danach")))
+            return self._weiter(pfad, str(daten.get("text") or "").strip(), bool(daten.get("danach")), _janein(daten.get("check")))
         if m.group(2) == "loeschen":
             with self.server.start_schloss:
                 try:
@@ -774,7 +781,7 @@ class Anfrage(http.server.BaseHTTPRequestHandler):
                     return self._fehler(500, f"Loeschen fehlgeschlagen: {e.strerror}")
             return self._json({"ok": True})
         art, text = daten.get("art"), str(daten.get("text") or "")
-        if art not in ("hinweis", "antwort", "pause", "weiter", "stopp") or len(text) > MAX_AUFTRAG:
+        if art not in ("hinweis", "antwort", "pause", "weiter", "stopp", "check") or len(text) > MAX_AUFTRAG:
             return self._fehler(400, "Unbekannte Nachricht.")
         if not mc_sitzung.lebt(pfad):
             return self._fehler(409, "Dieser Lauf ist schon zu Ende.")
@@ -842,11 +849,11 @@ class Anfrage(http.server.BaseHTTPRequestHandler):
                 return self._fehler(400, "Bitte einen Ordner auswaehlen oder einen neuen Unterordner angeben.")
             if not daten.get("danach") and self._belegt(projekte.pfad(ort), ort=ort):
                 return
-            self._json({"id": starte_lauf(projekte.pfad(ort), auftrag, bool(daten.get("auto")))})
+            self._json({"id": starte_lauf(projekte.pfad(ort), auftrag, bool(daten.get("auto")), check=_janein(daten.get("check")))})
         except (ValueError, OSError) as e:
             self._fehler(400, str(e))
 
-    def _weiter(self, pfad, auftrag, danach=False):
+    def _weiter(self, pfad, auftrag, danach=False, check=None):
         if not auftrag or len(auftrag) > MAX_AUFTRAG or "\0" in auftrag:
             return self._fehler(400, "Bitte einen Auftrag eingeben.")
         with self.server.start_schloss:
@@ -857,7 +864,7 @@ class Anfrage(http.server.BaseHTTPRequestHandler):
             if not danach and self._belegt(ort):
                 return
             try:
-                self._json({"id": starte_lauf(ort, auftrag, bool(b["auto"]), weiter=b["id"])})
+                self._json({"id": starte_lauf(ort, auftrag, bool(b["auto"]), weiter=b["id"], check=b["check"] if check is None else check)})
             except (ValueError, OSError) as e:
                 self._fehler(400, str(e))
 

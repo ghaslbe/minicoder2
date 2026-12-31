@@ -142,7 +142,7 @@ if mc_konf and __name__ == "__main__":
 def _truthy(val):
     if isinstance(val, bool):
         return val
-    return str(val).strip().lower() not in ("", "0", "false", "no", "nein")
+    return str(val).strip().lower() not in ("", "0", "false", "no", "nein", "aus", "off")
 
 
 def _setting(env, key, default):
@@ -7027,6 +7027,19 @@ def run_task(messages, model):
         _save_transcript(messages)
 
 
+def _check_uebernehmen():
+    """Uebernimmt den in der Weboberflaeche umgelegten Schalter; True, wenn sich
+    dadurch etwas aendert. Mitten im Lauf bleibt der System-Prompt stehen (sonst
+    waere der Zwischenspeicher des Servers wertlos), die Nachfragen vor dem
+    finish sagen dem Modell dann, was fehlt."""
+    global CHECK
+    neu = SITZUNG.neuer_check() if SITZUNG else None
+    if neu is None or neu == CHECK:
+        return False
+    CHECK = neu
+    return True
+
+
 def _run_task(messages, model):
     """Fuehrt die Agenten-Schleife aus, bis 'finish' oder das Schrittlimit erreicht ist."""
     global RAN_SINCE_WRITE, CLEAN_FINISH, CURRENT_MODEL, EXPLORED, HAS_CODE, UI_DIRTY, UI_BEDIENT, UI_ELEMENTE
@@ -7096,6 +7109,7 @@ def _run_task(messages, model):
         _save_transcript(messages)
         if SITZUNG:
             SITZUNG.zwischen_schritten()
+            _check_uebernehmen()
             if pending_actions and SITZUNG.hat_hinweise():
                 # Der Nutzer lenkt um: die uebrigen Aktionen derselben Antwort
                 # stammen von vor dem Hinweis und werden nicht mehr ausgefuehrt.
@@ -7536,6 +7550,7 @@ def _run_task(messages, model):
             # Check-Modus: finish erst nach echter Ausfuehrung. Ein Modell, das
             # nie gestartet/getestet hat, kann API-Halluzinationen und
             # Feldnamen-Fehler nicht bemerkt haben.
+            _check_uebernehmen()        # vielleicht waehrend dieser Antwort umgeschaltet
             if CHECK and not RAN_SINCE_WRITE and finish_rejects < MAX_FINISH_REJECTS:
                 finish_rejects += 1
                 check_finish_pending = True
@@ -7929,6 +7944,8 @@ def _apply_setting(key, wert):
         v = _truthy(wert)
         if key == "check":
             CHECK = v
+            if SITZUNG:
+                SITZUNG.setze_check(v)
         elif key == "analyse":
             ANALYSE = v
         elif key == "fence":
@@ -8153,7 +8170,7 @@ def main():
     _start_run_log()
     global SITZUNG
     SITZUNG = mc_sitzung.starte(PROJECT_ROOT, "" if args.start else args.model, AUTO_YES,
-                                app=args.start) if mc_sitzung else None
+                                app=args.start, check=None if args.start else CHECK) if mc_sitzung else None
     if SITZUNG:
         import atexit
         for name in ("stdout", "stderr"):
@@ -8551,6 +8568,8 @@ def main():
         # dann ganz regulaer ueber das bestehende EOFError/KeyboardInterrupt
         # im input()-try oben -- kein Timer/Zaehler noetig, "einmal
         # abbrechen, nochmal wirklich beenden" ergibt sich von selbst.
+        if _check_uebernehmen():
+            messages[0]["content"] = _system_message_for_mode()
         prev_check, prev_analyse = CHECK, ANALYSE
         result = None
         try:
@@ -8570,6 +8589,8 @@ def main():
                   f"Eingabe. Nochmal Ctrl-C druecken, um mc.py zu "
                   f"beenden.{C.RESET}")
         finally:
+            if SITZUNG and SITZUNG.check is not None:
+                prev_check = SITZUNG.check          # unterwegs umgeschaltet: das bleibt
             if (CHECK, ANALYSE) != (prev_check, prev_analyse):
                 CHECK, ANALYSE = prev_check, prev_analyse
                 messages[0]["content"] = _system_message_for_mode()

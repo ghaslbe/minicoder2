@@ -555,7 +555,8 @@ def test_weitermachen_und_loeschen_ueber_die_oberflaeche(web, heim, monkeypatch)
     monkeypatch.setattr(mc_web, "starte_lauf", lambda *a, **k: gestartet.append((a, k)) or s.id)
     assert web(weg + "weiter", {"text": " "}, keks=keks)[0] == 400
     assert web(weg + "weiter", {"text": "los"}, keks=keks)[1] == {"id": s.id}
-    assert gestartet == [((os.path.realpath(ort), "los", True), {"weiter": s.id})]
+    assert web(weg + "weiter", {"text": "los", "check": True}, keks=keks)[0] == 200
+    assert gestartet == [((os.path.realpath(ort), "los", True), {"weiter": s.id, "check": c}) for c in (None, True)]
     fremd = mc_sitzung.Sitzung("/etc", "m", True)
     fremd.sichere([])
     fremd.ende()
@@ -680,6 +681,57 @@ def test_absturz_gibt_den_ordner_frei(heim):
     p.kill()
     p.wait()
     assert not mc_sitzung.belegung("/p")
+
+
+def test_gruendlich_pruefen_umschalten(web, heim, monkeypatch):
+    import mc
+    ort = heim / "projekte" / "alpha"
+    keks = anmelden(web)
+    s = mc_sitzung.Sitzung(str(ort), "m", True, fern=mc_sitzung.neue_id(), check=False)
+    weg = f"/api/s/{s.id}/"
+    monkeypatch.setattr(mc, "SITZUNG", s)
+    monkeypatch.setattr(mc, "CHECK", False)
+    zeige = lambda: web(weg + "verlauf", keks=keks)[1]["sitzung"]["check"]
+    assert zeige() is False and not mc._check_uebernehmen()
+    assert web(weg + "senden", {"art": "check", "text": "an"}, keks=keks)[0] == 200
+    warte(zeige)
+    assert mc._check_uebernehmen() and mc.CHECK and not mc._check_uebernehmen()
+    s.titel("Baue etwas")                                    # ueberschreibt den Schalter nicht
+    assert zeige() is True
+    assert mc._apply_setting("check", "aus")[0] and zeige() is False      # /check im Terminal zeigt sich auch
+    mc_sitzung.sende(s.pfad, "check", "vielleicht")
+    mc_sitzung.sende(s.pfad, "hinweis", "x")
+    warte(s.hat_hinweise)
+    assert s.neuer_check() is None and zeige() is False
+    s.ende()
+    alt = mc_sitzung.Sitzung(str(ort), "m", True)            # App-Start oder aelteres mc.py: kein Schalter
+    mc_sitzung.sende(alt.pfad, "check", "an")
+    mc_sitzung.sende(alt.pfad, "hinweis", "x")
+    warte(alt.hat_hinweise)
+    assert alt.check is None and mc_web.beschreibe(alt.pfad)["check"] is None
+    alt.ende()
+
+
+@pytest.mark.parametrize("projekt,wahl,ergebnis", [({}, True, True), ({}, None, False), ({"check": True}, False, False),
+                                                   ({"check": True}, None, True)])
+def test_schalter_schlaegt_die_einstellung_des_ordners(web, heim, monkeypatch, projekt, wahl, ergebnis):
+    ort = heim / "projekte" / "alpha"
+    (ort / "mc.json").write_text(json.dumps(projekt))
+    keks = anmelden(web)
+    assert web("/api/ordner?ort=projekte/alpha", keks=keks)[1]["check"] is projekt.get("check")
+    for name in ("MC_CHECK", "MC_BASE_URL"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("MC_CONFIG", "/nonexistent")
+    monkeypatch.setenv("MC_BASE_URL", "http://127.0.0.1:9/v1")
+    code, d, _ = web("/api/start", {"ort": "projekte/alpha", "auftrag": "x", "auto": True, **({} if wahl is None else {"check": wahl})}, keks=keks)
+    assert code == 200, d
+    pfad = os.path.join(mc_sitzung.ordner(), d["id"])
+    assert mc_web.beschreibe(pfad)["check"] is ergebnis
+    if mc_sitzung.lebt(pfad):
+        mc_sitzung.sende(pfad, "stopp")
+        time.sleep(0.5)
+        mc_sitzung.sende(pfad, "stopp")
+    warte(lambda: not mc_sitzung.lebt(pfad), 20)
 
 
 def test_oberflaeche_fragt_bei_belegtem_ordner(web, heim, monkeypatch):
