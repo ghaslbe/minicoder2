@@ -422,7 +422,9 @@ python3 mc.py --check --plan --max-steps 60 "Erstelle ... und pruefe es wirklich
 - **Browser-Check für Oberflächen.** `curl` sieht nur das HTML, nicht ob das
   JavaScript läuft. Wurden Oberflächen-Dateien geändert (`.html`, `.css`,
   `.js`, `.jsx`, `.ts`, `.tsx`, `.vue`, `.svelte`), verlangt `mc` vor dem
-  `finish` einen fehlerfreien `browser_check` (höchstens zwei Nachfragen).
+  `finish` einen fehlerfreien `browser_check`. Hat die Seite Knöpfe oder
+  Felder, muss das Modell sie dabei auch einmal bedient haben (zusammen
+  höchstens zwei Nachfragen).
   Die Aktion lädt eine **lokale** Seite in einem Headless-Browser (Chrome,
   Chromium, Edge oder Brave) und meldet JavaScript-Fehler samt Quellzeile,
   nicht geladene Dateien, den Text, der wirklich sichtbar ist, und Elemente,
@@ -439,6 +441,16 @@ python3 mc.py --check --plan --max-steps 60 "Erstelle ... und pruefe es wirklich
   fehlende Elemente werden mit Grund gemeldet. Versteht das Modell Bilder, bekommt
   es das Bildschirmfoto dazu (erkannt über die Modell-Angaben des Servers;
   `MC_VISION=1`/`0` erzwingt es bzw. schaltet es ab).
+
+  **Was `browser_check` von selbst mitprüft:** Jede lokale Seite wird zusätzlich
+  bei Handybreite (390 px) vermessen; ist sie zu breit, nennt der Hinweis das
+  Element, das hinausragt. Hat das Modell beim Bedienen etwas gespeichert oder
+  gelöscht (`fetch`/XHR), lädt `mc` die Seite danach neu und vergleicht die
+  beschrifteten Zahlen: Steht vorher „Anzahl: 5" und danach „Anzahl: 4", wurde
+  die Anzeige vermutlich nicht aktualisiert. Punktestände, Filter-Treffer,
+  Uhrzeiten und laufende Zähler zählen nicht. Beides sind Hinweise, sie sperren
+  nichts. Ob eine Funktion in der Oberfläche ganz fehlt, erkennt das nicht
+  zuverlässig; dafür gibt es `po.py --abnahme`.
 
   **Fremde Webseiten (`--web`):** Ohne diesen Schalter öffnet `browser_check`
   nur lokale Adressen. Mit `--web` (oder `MC_WEB=1`) darf es auch öffentliche

@@ -3,6 +3,10 @@
 # Bewusst OHNE Netzwerk/LLM — alles, was hier getestet wird, ist reiner
 # Python-Code, der unabhaengig vom Modell funktionieren muss.
 
+import contextlib
+import http.server
+import threading
+import time
 import importlib.util
 import io
 import json
@@ -2842,3 +2846,144 @@ def test_logo_nur_im_terminal(monkeypatch, capsys):
     monkeypatch.setenv("MC_LOGO", "0")
     mc.startbild("modell-x")
     assert "m i n i c o d e r" not in capsys.readouterr().out
+
+
+# ------------------- Browser-Check: Handy, Bedienen, veraltete Anzeige -------------------
+
+def test_zahlen_zeilen_erkennt_veraltete_anzeige():
+    assert mc._veraltet("Anzahl: 5 · Mit E-Mail: 2\nAnna", "Anzahl: 4 · Mit E-Mail: 2\nAnna") == [
+        ("Anzahl: 5 · Mit E-Mail: 2", "Anzahl: 4 · Mit E-Mail: 2")]
+    assert mc._veraltet("Personen\n5\nGruppen\n2", "Personen\n4\nGruppen\n2") == [("Personen: 5", "Personen: 4")]
+    # Meldungen, Uhrzeiten, Dauern und mehrdeutige Zeilen sind kein Hinweis
+    assert mc._veraltet("Gespeichert.\nStand 10:15\nvor 3 Sekunden\nAnzahl: 4", "Stand 10:16\nvor 9 Sekunden\nAnzahl: 4") == []
+    assert mc._veraltet("Raum 1\nRaum 2", "Raum 1\nRaum 3") == []
+    assert mc._veraltet("Punkte: 2", "Punkte: 0", {"Punkte: #"}) == []      # nur in der offenen Seite gezaehlt
+    assert mc._veraltet("", "Anzahl: 4") == [] and mc._veraltet("7", "8") == []
+
+
+def test_browser_check_meldet_handybreite_und_veraltete_zahl(monkeypatch):
+    _probe(monkeypatch, handy_breit=210, handy_wer=["table#liste"], veraltet=[("Anzahl: 5", "Anzahl: 4")])
+    ok, msg = mc.do_browser_check({"url": "http://127.0.0.1:5021/"})
+    assert ok, msg                                   # Hinweise sperren nichts
+    assert "390 px" in msg and "210 px zu breit" in msg and "table#liste" in msg
+    assert '"Anzahl: 5"' in msg and '"Anzahl: 4"' in msg
+
+
+_KRUD = """<!doctype html><title>T</title><style>body{margin:8px}</style>
+<p id=zahl></p><p id=zufall></p><ul id=liste></ul><input name=neu aria-label=Name><button id=an>Anlegen</button>
+<input aria-label=Suche id=q><div style="overflow-x:auto"><div style="width:900px">scrollt selbst</div></div>@@BREIT@@
+<script>
+const hol = async () => (await fetch('/api')).json();
+const zahl = async () => { document.querySelector('#zahl').textContent = 'Anzahl: ' + (await hol()).length; };
+const liste = async () => { const q = document.querySelector('#q').value;
+  document.querySelector('#liste').innerHTML = (await hol()).filter((x) => x.includes(q)).map((x) => `<li>${x} <button aria-label="Weg ${x}" onclick="weg('${x}')">x</button></li>`).join('');
+  if (q) document.querySelector('#zahl').textContent = 'Anzahl: ' + document.querySelectorAll('li').length; };
+const weg = async (x) => { await fetch('/api/' + x, {method: 'DELETE'}); await liste(); @@NACH@@ };
+document.querySelector('#an').onclick = async () => { await fetch('/api', {method: 'POST', body: document.querySelector('[name=neu]').value}); await liste(); await zahl(); };
+document.querySelector('#q').oninput = liste;
+document.querySelector('#zufall').textContent = 'Los ' + Math.floor(Math.random() * 1e9);
+liste(); zahl();
+</script>"""
+
+
+@contextlib.contextmanager
+def _krud_server(nach="", breit=""):
+    daten, seiten = ["Mara"], []
+    html = _KRUD.replace("@@NACH@@", nach).replace("@@BREIT@@", breit).encode()
+
+    class H(http.server.BaseHTTPRequestHandler):
+        def _los(self):
+            n = int(self.headers.get("Content-Length") or 0)
+            if self.command == "POST":
+                daten.append(self.rfile.read(n).decode())
+            elif self.command == "DELETE":
+                time.sleep(0.8)                      # langsamer Server ist kein Fehler der Seite
+                daten.remove(self.path.rsplit("/", 1)[1])
+            seite = self.path == "/"
+            seiten.extend([1] if seite else [])
+            raus = html if seite else json.dumps(daten).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html" if seite else "application/json")
+            self.send_header("Content-Length", str(len(raus)))
+            self.end_headers()
+            self.wfile.write(raus)
+        do_GET = do_POST = do_DELETE = _los
+
+        def log_message(self, *a):
+            pass
+    srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), H)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    try:
+        yield f"http://127.0.0.1:{srv.server_port}/", seiten
+    finally:
+        srv.shutdown()
+        srv.server_close()
+
+
+_ANLEGEN_WEG = [{"do": "type", "target": "Name", "text": "Ada"}, {"do": "click", "target": "Anlegen"},
+                {"do": "wait", "text": "Ada"}, {"do": "click", "target": "Weg Ada"}]
+
+
+@pytest.mark.skipif(not mc._find_browser(), reason="kein Chromium-artiger Browser installiert")
+@pytest.mark.parametrize("nach,breit,extra,veraltet", [
+    ("", "<table id=weit style='width:700px'><tr><td>x</table>", [], True),
+    ("await zahl();", "", [{"do": "type", "target": "Suche", "text": "zzz"}], False)],
+    ids=["vergessen", "in-ordnung"])
+def test_browser_check_findet_vergessene_aktualisierung(nach, breit, extra, veraltet):
+    with _krud_server(nach, breit) as (url, _):
+        ok, msg = mc.do_browser_check({"url": url, "steps": _ANLEGEN_WEG + extra})
+    assert ok, msg
+    assert ('"Anzahl: 2"' in msg and '"Anzahl: 1"' in msg) == veraltet, msg
+    assert "Los" not in msg.split("Sichtbarer Text")[0]       # aendert sich bei jedem Laden von selbst
+    assert ("table#weit" in msg and "bei Handybreite" in msg) == bool(breit), msg
+
+
+@pytest.mark.skipif(not mc._find_browser(), reason="kein Chromium-artiger Browser installiert")
+def test_browser_check_laedt_nur_nach_aenderungen_neu():
+    with _krud_server() as (url, seiten):
+        ok, msg = mc.do_browser_check({"url": url, "steps": [{"do": "type", "target": "Suche", "text": "zzz"}]})
+    assert ok and len(seiten) == 1 and "Neuladen" not in msg, msg
+
+
+_BEDIENEN = '```action\n{"action":"browser_check","path":"index.html","steps":[{"do":"click","target":"Neu"}]}\n```'
+
+
+def _bedien_lauf(monkeypatch, antworten, elemente):
+    def probe(browser, url, foto, schritte=()):
+        return {"error": "", "title": "T", "text": "Hallo", "bedienbar": elemente}
+    echt = _probe
+    monkeypatch.setitem(globals(), "_probe", lambda m, **k: (echt(m, **k), m.setattr(mc, "_browser_probe", probe)))
+    return _check_lauf(monkeypatch, antworten)
+
+
+def test_check_modus_verlangt_bedienen_hoechstens_zweimal(monkeypatch, capsys):
+    ergebnis, messages = _bedien_lauf(monkeypatch, [_HTML_SCHREIBEN, _PRUEFEN, _BROWSER] + [_FERTIG] * 8, 3)
+    assert ergebnis == "fertig"
+    assert sum("nie bedient" in str(m.get("content")) for m in messages) == 2
+
+
+def test_check_modus_ist_nach_dem_bedienen_zufrieden(monkeypatch, capsys):
+    ergebnis, messages = _bedien_lauf(monkeypatch, [_HTML_SCHREIBEN, _PRUEFEN, _BROWSER, _BEDIENEN] + [_FERTIG] * 5, 3)
+    assert ergebnis == "fertig" and "Browser-Nachfrage" not in capsys.readouterr().out
+
+
+def test_check_modus_seite_ohne_bedienelemente_muss_nicht_bedient_werden(monkeypatch, capsys):
+    ergebnis, _ = _bedien_lauf(monkeypatch, [_HTML_SCHREIBEN, _PRUEFEN, _BROWSER] + [_FERTIG] * 5, 0)
+    assert ergebnis == "fertig" and "Browser-Nachfrage" not in capsys.readouterr().out
+
+
+@pytest.mark.skipif(not mc._find_browser(), reason="kein Chromium-artiger Browser installiert")
+def test_browser_check_haelt_eigene_zahlen_nicht_fuer_veraltet():
+    spiel = ("<p id=p>Punkte: 0</p><p id=t></p><button onclick=\"k++;p.textContent='Punkte: '+k\">Klick</button>"
+             "<script>let k=0;setInterval(()=>{t.textContent='Aufrufe: '+Math.floor(performance.now())},50)</script>")
+    with _krud_server("await zahl();", spiel) as (url, _):
+        ok, msg = mc.do_browser_check({"url": url, "steps": [{"do": "click", "target": "Klick"}] + _ANLEGEN_WEG})
+    assert ok and "Punkte: 1" in msg and "Neuladen" not in msg, msg
+
+
+@pytest.mark.skipif(not mc._find_browser(), reason="kein Chromium-artiger Browser installiert")
+def test_fehlendes_ziel_in_formular_mit_feld_name_nennt_vorhandenes():
+    with open("seite.html", "w", encoding="utf-8") as f:
+        f.write("<!doctype html><title>T</title><form><input name=name><input name=title><button type=button>Los</button></form>")
+    ok, msg = mc.do_browser_check({"path": "seite.html", "steps": [{"do": "click", "target": "Gibtsnicht"}]})
+    assert not ok and "nicht gefunden. Vorhanden:" in msg and "los" in msg, msg

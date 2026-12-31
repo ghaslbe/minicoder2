@@ -257,6 +257,9 @@ ANALYSE = _truthy(_setting("MC_ANALYSE", "analyse", False))
 RAN_SINCE_WRITE = False    # seit letztem Schreiben ein run mit exit=0?
 UI_DIRTY = False           # Oberflaechen-Datei geaendert und seither kein
                            # fehlerfreier browser_check (siehe do_browser_check)
+UI_BEDIENT = None          # None = in diesem Lauf keine Oberflaeche geaendert,
+                           # False = geaendert, aber nie mit "steps" bedient
+UI_ELEMENTE = 0            # Knoepfe und Felder, die der letzte browser_check sah
 BG_PROCS = []              # Hintergrundprozesse (Dev-Server); Ende: aufgeraeumt
 # Selbst genanntes Pruefprogramm aus der Plan-Phase (--plan --check): wird bei
 # einem verfruehten finish woertlich zurueckgespielt, statt nur generisch an
@@ -5061,14 +5064,128 @@ _BROWSER_JS = r"""(() => {
   });
   const ueber = ragt.filter((e) => !ragt.some((a) => a !== e && e.contains(a)))
     .map((e) => kennung(e) + ' (' + (e.scrollWidth - e.clientWidth) + ' px)');
+  const bedienbar = [...document.querySelectorAll('button,input,select,textarea,[role=button],[onclick]')]
+    .filter((e) => e.type !== 'hidden' && e.getClientRects().length).length;
   return JSON.stringify({
-    ragtHeraus: ueber.slice(0, 6),
+    ragtHeraus: ueber.slice(0, 6), bedienbar,
     title: document.title,
     text: document.body ? document.body.innerText : '',
     hiddenShown: gezeigt.slice(0, 12),
     overflowX: Math.max(0, document.documentElement.scrollWidth - window.innerWidth),
   });
 })()"""
+
+
+# Bei Handybreite ausgewertet: um wie viel die Seite zu breit ist und welche
+# Elemente aus ihrem noch passenden Elternteil hinausragen. Was in einem selbst
+# scrollenden Behaelter liegt, verbreitert die Seite nicht.
+HANDY = (390, 844)
+_SCHMAL_JS = r"""(() => {
+  const breit = document.documentElement.scrollWidth - innerWidth;
+  if (breit <= 4) return JSON.stringify({breit: 0, wer: []});
+  const raus = (e) => e.getBoundingClientRect().right > innerWidth + 4;
+  const gefangen = (e) => { for (let p = e.parentElement; p && p !== document.body; p = p.parentElement)
+    if (getComputedStyle(p).overflowX !== 'visible') return true; return false; };
+  const wer = [...document.querySelectorAll('body *')].filter((e) => e.getClientRects().length &&
+    raus(e) && !raus(e.parentElement) && !gefangen(e))
+    .map((e) => e.tagName.toLowerCase() + (e.id ? '#' + e.id : '') +
+      (typeof e.className === 'string' && e.className.trim() ? '.' + e.className.trim().split(/\s+/)[0] : ''));
+  return JSON.stringify({breit, wer: [...new Set(wer)].slice(0, 6)});
+})()"""
+
+
+def _cdp_js(cdp, ausdruck):
+    antwort = cdp.call("Runtime.evaluate", {"expression": ausdruck, "returnByValue": True})
+    return (antwort.get("result") or {}).get("value")
+
+
+def _netz(events):
+    """(Anzahl schreibender, Anzahl noch offener) fetch/XHR-Aufrufe der Seite."""
+    schreibend, offen = 0, set()
+    for ev in events:
+        methode, p = ev.get("method"), ev.get("params") or {}
+        if methode == "Network.requestWillBeSent" and p.get("type") in ("XHR", "Fetch"):
+            offen.add(p.get("requestId"))
+            schreibend += (p.get("request") or {}).get("method") in ("POST", "PUT", "PATCH", "DELETE")
+        elif methode in ("Network.loadingFinished", "Network.loadingFailed"):
+            offen.discard(p.get("requestId"))
+    return schreibend, len(offen)
+
+
+def _netz_ruhe(cdp, hoechstens=3.0):
+    """Wartet, bis die Seite nichts mehr nachlaedt, damit ein langsamer Server
+    nicht wie eine vergessene Aktualisierung aussieht."""
+    ende = time.monotonic() + hoechstens
+    cdp.pump(0.4)
+    while _netz(cdp.events)[1] and time.monotonic() < ende:
+        cdp.pump(0.3)
+    cdp.pump(0.2)
+
+
+def _zahlen_zeilen(text):
+    """{Zeile ohne Zahlen: Zeile} fuer beschriftete Zahlen, die eindeutig sind.
+    Steht eine Zahl allein (Kachel), gehoeren die Nachbarzeilen zur Beschriftung.
+    Uhrzeiten und Dauern zaehlen nicht, sie aendern sich von selbst."""
+    text = re.sub(r"\b\d{1,2}:\d{2}(:\d{2})?\b", "", text or "")
+    text = re.sub(r"(?i)\b\d+([.,]\d+)?\s*(ms|s|sek\w*|sec\w*|min\w*)\b", "", text)
+    zeilen = [z for z in (re.sub(r"\s+", " ", z).strip() for z in text.splitlines()) if z]
+    masken = [re.sub(r"\d+(?:[.,]\d+)*", "#", z) for z in zeilen]
+    gefunden = {}
+    for i, (zeile, maske) in enumerate(zip(zeilen, masken)):
+        if "#" not in maske:
+            continue
+        if not re.search(r"[^\W\d_]", maske):
+            davor = zeilen[i - 1] if i and "#" not in masken[i - 1] else ""
+            danach = zeilen[i + 1] if i + 1 < len(zeilen) and "#" not in masken[i + 1] else ""
+            if not davor and not danach:
+                continue
+            maske, zeile = f"{davor}|{maske}|{danach}", f"{davor or danach}: {zeile}"
+        gefunden.setdefault(maske, []).append(zeile)
+    return {m: z[0] for m, z in gefunden.items() if len(z) == 1}
+
+
+def _veraltet(stand, frisch, ohne=()):
+    """[(gezeigt, nach dem Neuladen)] fuer Zahlen, die sich dabei aendern."""
+    alt, neu = _zahlen_zeilen(stand), _zahlen_zeilen(frisch)
+    return [(alt[m][:160], neu[m][:160]) for m in alt if m in neu and alt[m] != neu[m] and m not in ohne]
+
+
+def _seitentext(cdp):
+    return _cdp_js(cdp, "document.body ? document.body.innerText : ''") or ""
+
+
+def _frisch_geladen(cdp, url, warten=0.0):
+    """Sichtbarer Text nach einem echten Neuladen. Umweg ueber eine leere Seite:
+    sonst waere eine Adresse mit # nur ein Sprung innerhalb der Seite."""
+    for ziel in ("about:blank", url):
+        cdp.call("Page.navigate", {"url": ziel}, timeout=20)
+        cdp.pump(10, until="Page.loadEventFired")
+    _netz_ruhe(cdp)
+    cdp.pump(warten)
+    return _seitentext(cdp)
+
+
+def _nachmessen(cdp, stand):
+    """Was erst nach dem eigentlichen Check gemessen wird, weil es die Seite
+    veraendert: Handybreite und veraltete Anzeige. Scheitert es, fehlt nur der
+    Hinweis; der Check selbst gilt."""
+    ergebnis = {"handy_breit": 0, "handy_wer": [], "veraltet": []}
+    try:
+        cdp.call("Emulation.setDeviceMetricsOverride", {
+            "width": HANDY[0], "height": HANDY[1], "deviceScaleFactor": 1, "mobile": False})
+        cdp.pump(0.4)
+        schmal = json.loads(_cdp_js(cdp, _SCHMAL_JS) or "{}")
+        ergebnis["handy_breit"], ergebnis["handy_wer"] = int(schmal.get("breit") or 0), schmal.get("wer") or []
+        cdp.call("Emulation.clearDeviceMetricsOverride")
+        if stand:
+            url, text, eigene = stand
+            anders = _veraltet(text, _frisch_geladen(cdp, url), eigene)
+            if anders:      # aendert sich die Zahl von selbst (Zaehler, Zufall), sagt sie nichts
+                fest = set(_zahlen_zeilen(_frisch_geladen(cdp, url, 1.3)).values())
+                ergebnis["veraltet"] = [(a, n) for a, n in anders if n in {z[:160] for z in fest}]
+    except (OSError, ValueError, TypeError):
+        pass
+    return ergebnis
 
 
 def _cdp_findings(events):
@@ -5111,7 +5228,8 @@ def _cdp_findings(events):
 # Sucht das Ziel eines Schritts: CSS-Selektor oder sichtbare Beschriftung. Ein
 # offener Dialog hat Vorrang vor der Seite dahinter.
 _ZIEL_JS = r"""((ziel, feld) => {
-  const norm = (t) => (t || '').replace(/\s+/g, ' ').trim().toLowerCase();
+  // Ein Formular mit einem Feld namens "name" liefert bei form.name das Feld.
+  const norm = (t) => (typeof t === 'string' ? t : '').replace(/\s+/g, ' ').trim().toLowerCase();
   const da = (e) => e.getClientRects().length > 0 && getComputedStyle(e).visibility !== 'hidden';
   const namen = (e) => [e.getAttribute('aria-label'), e.innerText, e.placeholder, e.title, e.name, e.id,
     e.tagName === 'INPUT' && /^(button|submit|reset)$/.test(e.type) ? e.value : '',
@@ -5228,13 +5346,18 @@ def _browser_schritt(cdp, schritt):
 
 def _browser_bedienen(cdp, schritte):
     """Alle Schritte nacheinander; bricht beim ersten unmoeglichen ab.
-    Gibt (protokollzeilen, fehler) zurueck."""
-    protokoll = []
+    Gibt (protokollzeilen, fehler, stand) zurueck. stand = (Adresse, sichtbarer
+    Text, eigene) direkt nach der letzten gespeicherten Aenderung, sonst None:
+    spaetere Schritte wie Filtern aendern Zahlen zu Recht. eigene = Zahlen, die
+    sich schon ohne Speichern geaendert haben (Punktestand, Treffer eines
+    Filters); sie gehoeren zur offenen Seite und sind nach dem Neuladen anders."""
+    protokoll, stand, geschrieben = [], None, _netz(cdp.events)[0]
+    eigene, vorher = set(), _zahlen_zeilen(_seitentext(cdp)) if schritte else {}
     for nr, schritt in enumerate(schritte, 1):
         was = " ".join(f'"{schritt[k]}"' if k != "do" else schritt[k] for k in ("do", "target", "text") if schritt.get(k))
         grund = _browser_schritt(cdp, schritt)
         if grund:
-            return protokoll, f"Schritt {nr} ({was}) ging nicht: {grund}"
+            return protokoll, f"Schritt {nr} ({was}) ging nicht: {grund}", None
         protokoll.append(f"{nr}. {was}: ok")
         cdp.pump(0.6)
         wo = cdp.call("Runtime.evaluate", {"expression": "location.protocol + '//' + location.hostname",
@@ -5244,8 +5367,18 @@ def _browser_bedienen(cdp, schritte):
             grund = _fremde_adresse_fehler(wo)
             if grund:
                 cdp.call("Page.navigate", {"url": "about:blank"})
-                return protokoll, f"Schritt {nr} ({was}) fuehrt nach {wo}. {grund}"
-    return protokoll, ""
+                return protokoll, f"Schritt {nr} ({was}) fuehrt nach {wo}. {grund}", None
+        anzahl = _netz(cdp.events)[0]
+        if anzahl > geschrieben or (stand and schritt["do"] == "wait"):
+            geschrieben = anzahl
+            _netz_ruhe(cdp)
+            text = _seitentext(cdp)
+            stand, vorher = (_cdp_js(cdp, "location.href"), text, set(eigene)), _zahlen_zeilen(text)
+        else:
+            jetzt = _zahlen_zeilen(_seitentext(cdp))
+            eigene |= {m for m in jetzt if m in vorher and jetzt[m] != vorher[m]}
+            vorher = jetzt
+    return protokoll, "", stand
 
 
 def _browser_probe(browser, url, foto, schritte=()):
@@ -5287,9 +5420,9 @@ def _browser_probe(browser, url, foto, schritte=()):
         if not seite:
             return {"error": "der Browser hat keine Seite geoeffnet"}
         cdp = _CDP(seite["webSocketDebuggerUrl"])
-        for domaene in ("Page", "Runtime", "Log"):
-            cdp.call(domaene + ".enable")
         fremd = url.startswith("http") and not _lokale_adresse(url)
+        for domaene in ("Page", "Runtime", "Log", *(() if fremd else ("Network",))):
+            cdp.call(domaene + ".enable")
         cdp.dialog_ok = not fremd
         cdp.call("Browser.setDownloadBehavior", {"behavior": "deny"})
         nav = cdp.call("Page.navigate", {"url": url}, timeout=20)
@@ -5297,7 +5430,7 @@ def _browser_probe(browser, url, foto, schritte=()):
             return {"error": "nicht erreichbar (" + nav["errorText"] + ")"}
         cdp.pump(15, until="Page.loadEventFired")
         cdp.pump(4.0 if fremd else 2.0)       # Nachlauf: fetch-Aufrufe und erstes Rendern
-        protokoll, schritt_fehler = _browser_bedienen(cdp, schritte)
+        protokoll, schritt_fehler, stand = _browser_bedienen(cdp, schritte)
         if schritte:
             cdp.pump(3.0 if fremd else 1.0)
         wert = cdp.call("Runtime.evaluate", {"expression": _BROWSER_JS, "returnByValue": True})
@@ -5312,8 +5445,11 @@ def _browser_probe(browser, url, foto, schritte=()):
         dialoge = [str(e["params"].get("message", ""))[:200] for e in cdp.events
                    if e.get("method") == "Page.javascriptDialogOpening"]
         wo = cdp.call("Runtime.evaluate", {"expression": "location.href", "returnByValue": True})
-        return {"error": "", "title": daten.get("title", ""), "text": daten.get("text", ""),
-                "url": (wo.get("result") or {}).get("value") or url,
+        hier = (wo.get("result") or {}).get("value") or url
+        extra = _nachmessen(cdp, stand) if not hier.startswith("http") or _lokale_adresse(hier) else {}
+        return {"error": "", **extra, "bedienbar": int(daten.get("bedienbar") or 0),
+                "title": daten.get("title", ""), "text": daten.get("text", ""),
+                "url": hier,
                 "schritte": protokoll, "schritt_fehler": schritt_fehler, "dialoge": dialoge,
                 "hidden_shown": daten.get("hiddenShown") or [],
                 "overflow_x": int(daten.get("overflowX") or 0),
@@ -5384,7 +5520,7 @@ def do_browser_check(args):
     den Text, der wirklich sichtbar ist, und Elemente, die als hidden markiert
     sind, aber trotzdem angezeigt werden. Legt ein Bildschirmfoto unter
     .mc-runtime/browser/ ab."""
-    global UI_DIRTY
+    global UI_DIRTY, UI_BEDIENT, UI_ELEMENTE
     url = str(args.get("url") or "").strip()
     path = str(args.get("path") or "").strip()
     if path and not url:
@@ -5424,7 +5560,7 @@ def do_browser_check(args):
         return False, "FEHLER: " + falsch
     browser = _find_browser()
     if not browser:
-        UI_DIRTY = False  # ohne Browser kann der Check nicht verlangt werden
+        UI_DIRTY, UI_BEDIENT = False, None  # ohne Browser kann der Check nicht verlangt werden
         return False, ("Kein Chromium-artiger Browser gefunden (Chrome, Chromium, Edge, "
                        "Brave; MC_BROWSER=<pfad> nennt einen). Pruefe die Oberflaeche "
                        "ersatzweise so gut es ohne Browser geht (curl auf Seite und "
@@ -5487,6 +5623,16 @@ def do_browser_check(args):
         zeilen.append("Hinweis: Inhalt ragt ueber den Rand seines Behaelters: "
                       + ", ".join(r["ragt_heraus"]) + ". Pruefe das am Bildschirmfoto-Ausschnitt "
                       "(1280 px) und lass den Inhalt umbrechen, scrollen oder schrumpfen.")
+    if r.get("handy_breit"):
+        zeilen.append(f"Hinweis: bei Handybreite ({HANDY[0]} px) ist die Seite {r['handy_breit']} px zu breit"
+                      + (", es ragt hinaus: " + ", ".join(r["handy_wer"]) if r.get("handy_wer") else "")
+                      + ". Lass den Inhalt dort umbrechen oder in seinem eigenen Behaelter scrollen "
+                      "(overflow-x: auto), nicht die ganze Seite.")
+    for gezeigt_war, richtig in (r.get("veraltet") or [])[:3]:
+        zeilen.append(f'Hinweis: nach deiner letzten gespeicherten Aenderung stand da "{gezeigt_war}", nach dem '
+                      f'Neuladen der Seite "{richtig}". Pruefe, ob diese Anzeige nach jeder Aenderung '
+                      "(anlegen, bearbeiten, loeschen) aktualisiert wird. War gerade ein Filter oder eine "
+                      "Suche aktiv, kann der Unterschied richtig sein.")
     sonstige = r.get("sonstige") or []
     if sonstige:
         zeilen.append("Weitere Konsolen-Meldungen: " + " | ".join(t for t, _, _ in sonstige[:4]))
@@ -5504,6 +5650,9 @@ def do_browser_check(args):
                       "browser_check erneut aus.")
         return False, "\n".join(zeilen)
     UI_DIRTY = False
+    UI_ELEMENTE = int(r.get("bedienbar") or 0)
+    if UI_BEDIENT is False and any(s["do"] != "wait" for s in schritte):
+        UI_BEDIENT = True
     return True, "\n".join(zeilen)
 
 
@@ -5946,7 +6095,8 @@ your work after the last change (at least one run with exit=0):
      actually visible. Fix what it reports and run it again. Then USE the
      feature you built by adding steps, e.g. "steps":[{"do":"click",
      "target":"New"},{"do":"type","target":"Name","text":"Ada"},{"do":"click",
-     "target":"Save"},{"do":"wait","text":"Ada"}].
+     "target":"Save"},{"do":"wait","text":"Ada"}]. Try adding, changing AND
+     deleting if the page offers them.
   5. TAKE error messages SERIOUSLY and fix them, then check again.
 Background processes are terminated automatically at the end. Don't rely on
 your memory of what a library 'should have' — check it for real (e.g.
@@ -6879,9 +7029,9 @@ def run_task(messages, model):
 
 def _run_task(messages, model):
     """Fuehrt die Agenten-Schleife aus, bis 'finish' oder das Schrittlimit erreicht ist."""
-    global RAN_SINCE_WRITE, CLEAN_FINISH, CURRENT_MODEL, EXPLORED, HAS_CODE, UI_DIRTY
+    global RAN_SINCE_WRITE, CLEAN_FINISH, CURRENT_MODEL, EXPLORED, HAS_CODE, UI_DIRTY, UI_BEDIENT, UI_ELEMENTE
     CLEAN_FINISH = False
-    UI_DIRTY = False
+    UI_DIRTY, UI_BEDIENT, UI_ELEMENTE = False, None, 0
     CURRENT_MODEL = model
     EXPLORED = False
     HAS_CODE = None
@@ -7433,14 +7583,29 @@ def _run_task(messages, model):
             # Dateien wurden geaendert, aber die Seite lief seither nie
             # fehlerfrei im Browser. Ohne das besteht eine App die curl-Pruefung
             # und zeigt im Browser trotzdem nichts an (siehe do_browser_check).
-            if CHECK and UI_DIRTY and browser_probes < 2 and _find_browser():
+            # Dasselbe gilt, wenn sie nur geladen, aber nie bedient wurde: real
+            # beobachtet blieb so unbemerkt, dass eine Zahl nach dem Loeschen
+            # stehen blieb und dass fuer eine Backend-Funktion der Knopf fehlte.
+            unbedient = UI_BEDIENT is False and UI_ELEMENTE > 0
+            if CHECK and (UI_DIRTY or unbedient) and browser_probes < 2 and _find_browser():
                 browser_probes += 1
-                obs = ("FINISH-NACHFRAGE (Check-Modus) — du hast Oberflaechen-Dateien "
+                bedienen = ("Bediene dabei mit \"steps\" wie ein Nutzer, was du gebaut oder geaendert "
+                            "hast, z.B. \"steps\":[{\"do\":\"type\",\"target\":\"Name\",\"text\":\"Ada\"},"
+                            "{\"do\":\"click\",\"target\":\"Speichern\"},{\"do\":\"wait\",\"text\":\"Ada\"}]. "
+                            "Gibt es Anlegen, Bearbeiten und Loeschen, probiere alle drei. Achte darauf, ob "
+                            "ein Nutzer wirklich alles Verlangte ueber die Oberflaeche erreicht und ob "
+                            "danach alle Anzeigen stimmen. Entferne deine Testdaten wieder. ")
+                obs = ("FINISH-NACHFRAGE (Check-Modus) — die Seite laedt fehlerfrei, du hast sie aber "
+                       "seit deinen Aenderungen nie bedient. Fuehre browser_check noch einmal aus. "
+                       + bedienen + "Behebe, was auffaellt, und gib danach finish aus."
+                       if not UI_DIRTY else
+                       "FINISH-NACHFRAGE (Check-Modus) — du hast Oberflaechen-Dateien "
                        "geaendert, aber die Seite seitdem nicht fehlerfrei im Browser "
                        "geladen. curl sieht nur das HTML, nicht ob das JavaScript "
                        "laeuft. Starte den Server falls noetig (\"background\":true) "
                        "und fuehre browser_check mit der Start-URL aus, z.B. "
                        "{\"action\":\"browser_check\",\"url\":\"http://127.0.0.1:<port>/\"}. "
+                       + (bedienen if UI_BEDIENT is False else "") +
                        "Behebe gemeldete Konsolen-Fehler, pruefe erneut und gib "
                        "danach finish aus.")
                 print(f"{C.YELLOW}⚠ Browser-Nachfrage vor dem finish.{C.RESET}")
@@ -7667,6 +7832,7 @@ def _run_task(messages, model):
                     TOUCHED.append(p)
             if any(str(p).lower().endswith(UI_EXTS) for p in paths):
                 UI_DIRTY = True
+                UI_BEDIENT = bool(UI_BEDIENT)
             valed = validate_written(paths)
             if mc_start and not valed and mc_start.DATEI in [os.path.normpath(p) for p in paths]:
                 valed = _start_pruefen()[2]
