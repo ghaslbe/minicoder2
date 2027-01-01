@@ -1,0 +1,81 @@
+<!-- Vorschau aller Bausteine nebeneinander. In einen Ordner kopieren, den der Server ausliefert (mit grund.js, natur.js, dinge.js), und mit ?three=<Pfad zu three.module.js> oeffnen -->
+<!doctype html>
+<html lang="de">
+<meta charset="utf-8">
+<title>Bausteine</title>
+<style>html, body { margin: 0; height: 100%; background: #9fd0ef; overflow: hidden; } canvas { display: block; }</style>
+<canvas id="c"></canvas>
+<script type="module">
+const wo = new URLSearchParams(location.search);
+const THREE = await import(wo.get('three') || 'three');
+const N = await import('./natur.js'), D = await import('./dinge.js');
+const renderer = new THREE.WebGLRenderer({ canvas: document.getElementById('c'), antialias: true });
+const szene = new THREE.Scene();
+szene.background = new THREE.Color(0x9fd0ef);
+szene.fog = new THREE.Fog(0x9fd0ef, 30, 60);
+const kamera = new THREE.PerspectiveCamera(38, 1, 0.1, 100);
+// Licht: warm von vorn oben, kuehl vom Himmel. Ohne Himmelslicht werden die Schattenseiten schwarz.
+szene.add(new THREE.HemisphereLight(0xdff1ff, 0x4d6b3c, 1.25));
+const sonne = new THREE.DirectionalLight(0xfff1d6, 2.1);
+sonne.position.set(4, 8, 6);
+szene.add(sonne);
+const boden = new THREE.Mesh(new THREE.PlaneGeometry(80, 40), new THREE.MeshStandardMaterial({ color: 0x74c365, roughness: 1 }));
+boden.rotation.x = -Math.PI / 2;
+szene.add(boden);
+const winter = wo.get('schnee') === '1';
+const reihe = [
+  ['Kegel (vorher)', () => new THREE.Mesh(new THREE.ConeGeometry(1, 3, 12).translate(0, 1.5, 0), new THREE.MeshStandardMaterial({ color: 0x2f7d4f }))],
+  ['tanne', () => N.tanne(THREE, { seed: 3, schnee: winter })],
+  ['tanne', () => N.tanne(THREE, { seed: 8, hoehe: 3.6, stufen: 6, schnee: winter })],
+  ['laubbaum', () => N.laubbaum(THREE, { seed: 2, fruechte: 0xd9382e })],
+  ['laubbaum Herbst', () => N.laubbaum(THREE, { seed: 5, farbe: 0xd9822b, licht: 0xffd36b })],
+  ['busch', () => N.busch(THREE, { seed: 4, blueten: 0xffffff })],
+  ['fels', () => N.fels(THREE, { seed: 2, decke: winter ? 0xf3f7ff : 0x6fae4f })],
+  ['gras', () => N.grasbueschel(THREE, { seed: 1, hoehe: 0.5 })],
+];
+const vorn = [
+  ['Scheibe (vorher)', () => new THREE.Mesh(new THREE.CircleGeometry(0.45, 24), new THREE.MeshStandardMaterial({ color: 0xf4b62c, side: THREE.DoubleSide })), 0.7],
+  ['muenze', () => D.muenze(THREE, { radius: 0.45 }), 0.7],
+  ['sprungfeder', () => D.sprungfeder(THREE, {}), 0],
+  ['stacheln', () => D.stacheln(THREE, { anzahl: 4 }), 0],
+  ['fahne', () => D.fahne(THREE, {}), 0],
+];
+const oben = [
+  ['Kasten (vorher)', () => new THREE.Mesh(new THREE.BoxGeometry(3.4, 1.1, 1.6).translate(0, -0.55, 0), new THREE.MeshStandardMaterial({ color: 0x8a5a33 })), 6.6],
+  ['plattform', () => D.plattform(THREE, { breite: 3.4, tiefe: 1.6, decke: winter ? 0xf3f7ff : 0x5fbf4a, rumpf: winter ? 0x7d8794 : 0x8a5a33 }), 6.6],
+  ['plattform', () => D.plattform(THREE, { breite: 2.2, hoehe: 0.8, tiefe: 1.6, seed: 5, decke: winter ? 0xf3f7ff : 0xd9822b, rumpf: 0x6b7686 }), 6.6],
+];
+const lebendig = [];
+const stelle = (liste, z, abstand) => liste.forEach(([name, bau, hoch = 0], i) => {
+  const teil = bau();
+  teil.position.set((i - (liste.length - 1) / 2) * abstand, hoch, z);
+  szene.add(teil);
+  lebendig.push(teil);
+});
+stelle(reihe, -3, 2.9);
+stelle(vorn, 3.5, 3);
+stelle(oben, -3, 4.6);
+oben.length && lebendig.slice(-3).forEach((t) => { t.position.x += 4.5; });
+const himmel = N.wolke(THREE, { seed: 3, breite: 5 });
+himmel.position.set(-8, 7.6, -9);
+szene.add(himmel);
+kamera.position.set(0, 6.5, 22);
+kamera.lookAt(0, 3.1, 0);
+const bild = (ms) => {
+  const b = innerWidth, h = innerHeight, zeit = ms / 1000;
+  if (renderer.domElement.width !== b || renderer.domElement.height !== h) {
+    renderer.setSize(b, h, false);
+    kamera.aspect = b / h;
+    kamera.updateProjectionMatrix();
+  }
+  lebendig.forEach((t, i) => {
+    t.userData.wiegen?.(zeit); t.userData.drehen?.(zeit, i); t.userData.wehen?.(zeit);
+    t.userData.druecken?.(Math.max(0, Math.sin(zeit * 3)) ** 4);
+  });
+  renderer.render(szene, kamera);
+  requestAnimationFrame(bild);
+};
+requestAnimationFrame(bild);
+document.title = 'Bausteine bereit';
+</script>
+</html>

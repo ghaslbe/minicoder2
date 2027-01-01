@@ -104,6 +104,71 @@ def render_skill(skill, args):
     return body + ("\n\n" + args if args else "")
 
 
+# Vorlagen: ein Ordner <name>/ neben <name>.md. Ein Skill kann so fertige
+# Bausteine mitbringen (Code, Bilder, Beispiele), statt alles in Worten zu
+# beschreiben. In der Aufgabe steht nur die Liste; das Modell liest, was es
+# braucht. Die Dateien liegen fuer das Modell immer unter mc_skills/<name>/
+# im Projekt (mc.py kopiert die eines globalen Skills dorthin).
+VORLAGEN_MAX = 40           # Dateien je Skill
+VORLAGEN_BYTES = 400_000    # je Datei
+_KOMMENTAR = ("<!--", "-->", "/**", "/*", "*/", "//", "#", '"""', "--", "*")
+
+
+def _vorlage_zeile(pfad):
+    """Erste Zeile einer Textdatei ohne Kommentarzeichen: sagt, was drin ist."""
+    try:
+        with open(pfad, "rb") as f:
+            kopf = f.read(600)
+        if b"\0" in kopf:
+            return ""
+        for zeile in kopf.decode("utf-8", "ignore").splitlines():
+            zeile = zeile.strip()
+            for z in _KOMMENTAR:
+                zeile = zeile.removeprefix(z).removesuffix(z).strip()
+            if zeile and not zeile.startswith("!"):
+                return zeile[:160]
+    except OSError:
+        pass
+    return ""
+
+
+def skill_vorlagen(skill):
+    """Dateien im Vorlagen-Ordner eines Skills: [(Pfad im Ordner, Beschreibung)]."""
+    ordner = os.path.splitext(skill.get("path") or "")[0]
+    gefunden = []
+    if not ordner or not os.path.isdir(ordner) or os.path.islink(ordner):
+        return ordner, gefunden
+    for dirpath, dirnames, filenames in os.walk(ordner):
+        dirnames[:] = sorted(d for d in dirnames if not d.startswith(".")
+                             and not os.path.islink(os.path.join(dirpath, d)))
+        for fn in sorted(filenames):
+            voll = os.path.join(dirpath, fn)
+            if fn.startswith(".") or os.path.islink(voll) or not os.path.isfile(voll):
+                continue
+            if os.path.getsize(voll) > VORLAGEN_BYTES or len(gefunden) >= VORLAGEN_MAX:
+                continue
+            gefunden.append((os.path.relpath(voll, ordner).replace(os.sep, "/"), _vorlage_zeile(voll)))
+    return ordner, gefunden
+
+
+def _mit_vorlagen(skills, namen, text, flags):
+    """Haengt die Vorlagen-Listen der benutzten Skills an die Aufgabe und
+    meldet sie in flags["vorlagen"] (nur wenn es welche gibt)."""
+    bereit = []
+    for n in namen:
+        ordner, dateien = skill_vorlagen(skills[n])
+        if not dateien:
+            continue
+        bereit.append((n, ordner, [d for d, _ in dateien]))
+        text += (f"\n\nVORLAGEN ZUM SKILL {n} (fertige Bausteine, sie liegen im Projekt unter mc_skills/{n}/):\n"
+                 + "\n".join(f"- mc_skills/{n}/{d}" + (f" — {was}" if was else "") for d, was in dateien)
+                 + "\nLies die passende Vorlage mit read_file, BEVOR du so etwas selbst schreibst. Uebernimm "
+                 "daraus, was passt: kopieren und anpassen ist erwuenscht. Die Vorlagen selbst aenderst du nicht.")
+    if bereit:
+        flags = dict(flags, vorlagen=bereit)
+    return text, flags
+
+
 def skill_flags(skill):
     """Kopfzeilen-Flags eines Skills (check/analyse) als Dict."""
     meta = skill.get("meta", {})
@@ -145,7 +210,7 @@ def _skill_kette(skills, name, rest):
     for n in reversed(namen):
         text = render_skill(skills[n], text)
         flags = {k: flags[k] or v for k, v in skill_flags(skills[n]).items()}
-    return "task", text, flags
+    return ("task",) + _mit_vorlagen(skills, namen, text, flags)
 
 
 def expand_input(user, model=""):
@@ -168,7 +233,7 @@ def expand_input(user, model=""):
     if not text.startswith("/") and first in skills:
         rest = text[len(first):].strip()
         sk = skills[first]
-        return "task", render_skill(sk, rest), skill_flags(sk)
+        return ("task",) + _mit_vorlagen(skills, [first], render_skill(sk, rest), skill_flags(sk))
     if not text.startswith("/"):
         return "pass", user, {}
 

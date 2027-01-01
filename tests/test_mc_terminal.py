@@ -83,6 +83,27 @@ def test_mehrere_skills_fuer_eine_aufgabe(_skill_dirs):
     assert mt.expand_input("/medien")[1] == "\n\nDIENSTE: Bild auf Port 1."
 
 
+def test_skill_bringt_vorlagen_mit(_skill_dirs):
+    # Ein Ordner <name>/ neben <name>.md: die Aufgabe nennt die Dateien, mehr nicht.
+    g, p = _skill_dirs
+    (g / "bauen.md").write_text("---\ncheck: true\n---\nBAUEN: $ARGUMENTS", encoding="utf-8")
+    (g / "bauen" / "teile").mkdir(parents=True)
+    (g / "bauen" / "baum.js").write_text("// Tanne aus Stufen statt aus einem Kegel\nexport function tanne() {}\n", encoding="utf-8")
+    (g / "bauen" / "teile" / "bild.png").write_bytes(b"\x89PNG\0\0")
+    (g / "bauen" / ".versteckt").write_text("x", encoding="utf-8")
+    (g / "bauen" / "riesig.js").write_text("x" * (mt.VORLAGEN_BYTES + 1), encoding="utf-8")
+    (g / "ohne.md").write_text("OHNE: $ARGUMENTS", encoding="utf-8")
+    art, text, flags = mt.expand_input("/ohne /bauen ein Wald")
+    assert art == "task" and text.startswith("OHNE: BAUEN: ein Wald")
+    assert "- mc_skills/bauen/baum.js — Tanne aus Stufen statt aus einem Kegel" in text
+    assert "- mc_skills/bauen/teile/bild.png\n" in text and "versteckt" not in text and "riesig" not in text
+    assert flags == {"check": True, "analyse": False,
+                     "vorlagen": [("bauen", str(g / "bauen"), ["baum.js", "teile/bild.png"])]}
+    # auch ohne Slash, und ein Skill ohne Ordner bleibt, wie er war
+    assert mt.expand_input("bauen x")[2]["vorlagen"][0][0] == "bauen"
+    assert mt.expand_input("/ohne x") == ("task", "OHNE: x", {"check": False, "analyse": False})
+
+
 def test_bare_word_dispatch(_skill_dirs):
     _, projekt_dir = _skill_dirs
     _skill(projekt_dir, "review.md", "Review: $ARGUMENTS")

@@ -3713,6 +3713,30 @@ IGNORE_DIRS = {".git", "__pycache__", "node_modules", ".venv", "venv",
                "build", "mc_skills"}
 
 
+def _vorlagen_bereitstellen(vorlagen):
+    """Legt die Vorlagen benutzter Skills ins Projekt (mc_skills/<name>/), damit
+    das Modell sie lesen und Befehle sie benutzen koennen: ausserhalb des
+    Projektordners kommt beides nicht hin. Vorhandene Dateien bleiben, wie sie sind."""
+    wurzel = os.path.realpath(_project_root())
+    for name, quelle, dateien in vorlagen or ():
+        ziel = os.path.join(wurzel, "mc_skills", name)
+        if os.path.realpath(quelle) == os.path.realpath(ziel):
+            continue        # Skill des Projekts: liegt schon da
+        neu = 0
+        for rel in dateien:
+            nach = os.path.join(ziel, *rel.split("/"))
+            if os.path.lexists(nach) or not os.path.realpath(nach).startswith(wurzel + os.sep):
+                continue
+            try:
+                os.makedirs(os.path.dirname(nach), exist_ok=True)
+                shutil.copyfile(os.path.join(quelle, *rel.split("/")), nach)
+                neu += 1
+            except OSError as e:
+                print(f"{C.YELLOW}⚠ Vorlage {rel} des Skills {name} nicht kopiert: {e}{C.RESET}")
+        info(f"Skill {name}: {len(dateien)} Vorlagen unter mc_skills/{name}/"
+             + (f" ({neu} neu ins Projekt gelegt)." if neu else "."))
+
+
 def _is_venv_dir(path):
     """Erkennt eine Python-Virtualenv UNABHAENGIG vom Namen -- ueber die von
     'python -m venv'/virtualenv erzeugte Markerdatei pyvenv.cfg, statt sich
@@ -8460,6 +8484,7 @@ def main():
                                               + "\n\n" + SYSTEM_CONTEXT)
                     info("Skill-Flags aktiv: " + ", ".join(
                         k for k in ("check", "analyse") if sflags.get(k)))
+                _vorlagen_bereitstellen(sflags.get("vorlagen"))
                 info(f"Skill expandiert ({len(task_text)} Zeichen Aufgabe).")
         global CURRENT_TASK
         CURRENT_TASK = task_text
@@ -8687,6 +8712,7 @@ def main():
                 continue
             # Skill-Flags (check/analyse) gelten nur fuer DIESE Aufgabe: Globals
             # setzen, System-Prompt neu bauen, nach dem Lauf zuruecksetzen.
+            _vorlagen_bereitstellen(sflags.get("vorlagen"))
             if sflags.get("check") or sflags.get("analyse"):
                 CHECK = CHECK or sflags.get("check", False)
                 ANALYSE = ANALYSE or sflags.get("analyse", False)

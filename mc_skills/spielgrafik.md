@@ -35,6 +35,11 @@ aussehen, dass man es gern herzeigt.
    (Gras, Schnee, Moos), Seiten mit Struktur, und sind nicht alle gleich gross.
    Flaechen tragen eine gekachelte Textur oder einen Farbverlauf statt einer
    einzigen Farbe. Sammelbares glaenzt, dreht sich und schwebt leicht.
+   Fuer Baeume, Buesche, Felsen, Wolken, Muenzen, Sprungfedern, Stacheln,
+   Fahnen und Plattformen gibt es fertige Bausteine (siehe VORLAGEN am Ende).
+   Lies zuerst mc_skills/spielgrafik/LIESMICH.md: dort stehen die acht
+   Handgriffe, mit denen aus einem Grundkoerper ein Gegenstand wird. Nach
+   ihnen baust du auch alles, wofuer es keinen Baustein gibt.
 
 5. TIEFE. Mindestens drei Ebenen, die sich beim Laufen verschieden schnell
    bewegen: ferner Hintergrund, mittlere Kulisse, Vordergrund, der gelegentlich

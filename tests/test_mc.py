@@ -2821,6 +2821,29 @@ def test_browser_check_bildkritik_fragt_frisch_und_nur_mit_dem_bild(monkeypatch)
     assert "critique" in mc.system_prompt(True)
 
 
+def test_vorlagen_eines_skills_kommen_ins_projekt(tmp_path, capsys):
+    # Das Modell darf nur im Projekt lesen: die Vorlagen eines globalen Skills werden hineingelegt.
+    quelle = tmp_path / "global" / "bauen"
+    (quelle / "teile").mkdir(parents=True)
+    (quelle / "baum.js").write_text("// Tanne", encoding="utf-8")
+    (quelle / "teile" / "bild.png").write_bytes(b"\x89PNG")
+    os.makedirs("mc_skills/bauen")
+    with open("mc_skills/bauen/baum.js", "w", encoding="utf-8") as f:
+        f.write("// vom Modell angepasst")
+    mc._vorlagen_bereitstellen([("bauen", str(quelle), ["baum.js", "teile/bild.png", "../../draussen.js"])])
+    assert open("mc_skills/bauen/baum.js", encoding="utf-8").read() == "// vom Modell angepasst"   # bleibt
+    assert open("mc_skills/bauen/teile/bild.png", "rb").read() == b"\x89PNG"
+    assert not os.path.exists("draussen.js") and not os.path.exists("../draussen.js")
+    assert "3 Vorlagen unter mc_skills/bauen/ (1 neu ins Projekt gelegt)" in capsys.readouterr().out
+    # ein Skill des Projekts liegt schon da: nichts zu kopieren, und ohne Vorlagen passiert nichts
+    mc._vorlagen_bereitstellen([("bauen", os.path.abspath("mc_skills/bauen"), ["baum.js"])])
+    mc._vorlagen_bereitstellen(None)
+    assert "neu ins Projekt" not in capsys.readouterr().out
+    # das Modell kann sie lesen, im Ueberblick des Projekts stehen sie nicht
+    assert mc.do_read_file({"path": "mc_skills/bauen/teile/../baum.js"})[0]
+    assert not any("mc_skills" in z for z in mc.project_overview())
+
+
 def test_hold_schritt_wird_geprueft():
     for schritt, grund in (({"do": "hold", "text": "Quatsch"}, 'kennt die Taste "Quatsch" nicht'),
                            ({"do": "hold"}, "braucht in \"text\" die Tasten"),

@@ -980,7 +980,16 @@ Aufruf: `/weiterentwickeln Gewicht-Feld ergänzen` (interaktiv oder als
 Einmal-Aufgabe: `python3 mc.py "/weiterentwickeln …"`). Das erste Wort
 einer Eingabe wird auch **ohne** Slash als Skill erkannt, wenn es exakt
 einem Skill-Namen entspricht. Mehrere Skills für eine Aufgabe stehen
-hintereinander: `/design /seo Baue die Startseite`. `/skills` listet alles, `/help` zeigt
+hintereinander: `/design /seo Baue die Startseite`.
+
+Ein Skill kann **Vorlagen** mitbringen: ein Ordner `<name>/` neben `<name>.md`
+mit fertigen Bausteinen (Code, Bilder, Beispiele). In der Aufgabe steht dann
+nur die Liste der Dateien mit je einer Zeile, was drin ist (die erste Zeile der
+Datei); das Modell liest, was es braucht, und übernimmt daraus. Die Vorlagen
+eines globalen Skills legt `mc.py` dafür ins Projekt unter `mc_skills/<name>/`,
+weil das Modell außerhalb des Projektordners nichts lesen darf. Dateien, die
+dort schon liegen, bleiben unverändert. Höchstens 40 Dateien je Skill und
+400 KB je Datei. `/skills` listet alles, `/help` zeigt
 auch die eingebauten Kommandos, und bei Vertippern gibt es „Meintest
 du …?"-Vorschläge.
 
@@ -1019,6 +1028,21 @@ Tasten (`hold`). Ein Jump-and-Run mit three.js, gebaut von
 (Kristallhöhle und Vulkan):
 
 ![Spiel vor und nach dem Skill spielgrafik](docs/screenshots/spielgrafik-vorher-nachher.jpg)
+
+Der Skill bringt **Bausteine** als Vorlagen mit (`mc_skills/spielgrafik/`):
+`natur.js` (Tanne, Laubbaum, Busch, Fels, Grasbüschel, Wolke), `dinge.js`
+(Münze, Sprungfeder, Stacheln, Fahne, Plattform), `grund.js` (fester Zufall,
+Einfärben je Ecke, weicher Bodenschatten) und eine `LIESMICH.md` mit den acht
+Handgriffen, durch die aus einem Grundkörper ein Gegenstand wird: mehrere
+Teile, gebrochener Umriss, Stand auf dem Boden, Farbverlauf im Ding,
+Unregelmäßigkeit mit festem Zufall, Rand oder Fase, Glanz nach Material, kleine
+Bewegung. Der Anlass: Modelle beschreiben einen schönen Baum richtig und bauen
+dann doch einen Kegel. Ein Baustein, den sie lesen und übernehmen können, ist
+verlässlicher als jede Beschreibung. Die Bausteine brauchen nur three.js, das
+sie als Wert bekommen (`tanne(THREE, {hoehe: 3, seed: 7})`). Die Vorschau
+(`vorschau.html`) zeigt jeden Baustein neben der rohen Grundform:
+
+![Bausteine des Skills spielgrafik neben den rohen Grundformen](docs/screenshots/spielgrafik-bausteine.jpg)
 
 Vor diesem Lauf hatte das Modell die 3D-Ansicht nie gesehen, weil der
 Test-Browser kein WebGL zeigte, und nur eine flache Ersatzansicht geprüft. Was
@@ -1551,5 +1575,5 @@ oder Kosten. Details im Haftungsausschluss in der `LICENSE`-Datei.
 | `mc_web.py`, `mc_web_ui/`, `mc_sitzung.py` | Weboberfläche für laufende Sitzungen und das Mitschreiben dafür (optional, `mc.py` läuft auch ohne) |
 | `docs/screenshots/` | Bilder für diese README (Terminal-Sitzungen von `mc.py` und `po.py`, Vergleich mit und ohne Design-Skill) |
 | `docs/modellvergleich.md` | Messungen mit vielen Modellen: CRUD-Benchmark, Belastungstest mit 41 Wünschen, Stromkosten, gemietete GPUs |
-| `mc_skills/` | Mitgelieferte Skills, u. a. `design.md` (Gestaltungsauftrag), `spielgrafik.md` (Spiele schöner machen) und `crud-personen.md` (Benchmark-Aufgabe) |
+| `mc_skills/` | Mitgelieferte Skills, u. a. `design.md` (Gestaltungsauftrag), `spielgrafik.md` mit dem Vorlagen-Ordner `spielgrafik/` (Spiele schöner machen) und `crud-personen.md` (Benchmark-Aufgabe) |
 | `LICENSE`          | MIT-Lizenz + Haftungsausschluss              |
