@@ -1044,6 +1044,15 @@ sie als Wert bekommen (`tanne(THREE, {hoehe: 3, seed: 7})`). Die Vorschau
 
 ![Bausteine des Skills spielgrafik neben den rohen Grundformen](docs/screenshots/spielgrafik-bausteine.jpg)
 
+Dasselbe Spiel, links vor und rechts nach einem Lauf mit Bausteinen und
+Bildkritik (`Muse-Glimmer-1.5-30B`, 36 Minuten, 109 Schritte, 22 Bildkritiken):
+Das Modell las die `LIESMICH.md`, kopierte die Bausteine in seinen
+ausgelieferten Ordner und ersetzte die Kegel und glatten Kästen durch Felsen,
+Kristalle, Grasbüschel und Plattformen mit überstehender Decke. Die Level
+blieben gleich.
+
+![Zwei Welten vor und nach dem Lauf mit Bausteinen](docs/screenshots/spielgrafik-mit-bausteinen.jpg)
+
 Vor diesem Lauf hatte das Modell die 3D-Ansicht nie gesehen, weil der
 Test-Browser kein WebGL zeigte, und nur eine flache Ersatzansicht geprüft. Was
 von der Verbesserung auf das Sehen und was auf die Regeln zurückgeht, ist nicht
