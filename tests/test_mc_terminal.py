@@ -65,6 +65,24 @@ def test_expand_skill_mit_flags(_skill_dirs):
     assert flags == {"check": True, "analyse": False}
 
 
+def test_mehrere_skills_fuer_eine_aufgabe(_skill_dirs):
+    global_dir, projekt_dir = _skill_dirs
+    _skill(global_dir, "medien.md", "$ARGUMENTS\n\nDIENSTE: Bild auf Port 1.")
+    _skill(projekt_dir, "optik.md", "---\ncheck: true\n---\n$ARGUMENTS\n\nOPTIK: erst ansehen.")
+    _skill(projekt_dir, "plan.md", "---\nanalyse: true\n---\nErst lesen.")
+    art, wert, flags = mt.expand_input("/medien /optik Mach es schoen")
+    assert art == "task" and wert == "Mach es schoen\n\nOPTIK: erst ansehen.\n\nDIENSTE: Bild auf Port 1."
+    assert flags == {"check": True, "analyse": False}
+    # ohne Platzhalter wird angehaengt; Flags aller Skills zaehlen; Zeilenumbruch trennt auch
+    _, wert, flags = mt.expand_input("/plan /optik\n/medien Los")
+    assert wert == "Erst lesen.\n\nLos\n\nDIENSTE: Bild auf Port 1.\n\nOPTIK: erst ansehen."
+    assert flags == {"check": True, "analyse": True}
+    # derselbe Skill zweimal, ein unbekannter Name oder ein Pfad gehoeren zur Aufgabe
+    assert mt.expand_input("/medien /medien x")[1].startswith("/medien x\n\n")
+    assert mt.expand_input("/medien /tmp/datei.txt lesen")[1].startswith("/tmp/datei.txt lesen\n\n")
+    assert mt.expand_input("/medien")[1] == "\n\nDIENSTE: Bild auf Port 1."
+
+
 def test_bare_word_dispatch(_skill_dirs):
     _, projekt_dir = _skill_dirs
     _skill(projekt_dir, "review.md", "Review: $ARGUMENTS")

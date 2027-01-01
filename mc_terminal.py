@@ -24,7 +24,8 @@ Aufbau einer Skill-Datei (Kopfzeilen optional):
   was hinter dem Kommando steht.
 
 Aufruf: /<name> [argumente]  — oder als erstes Wort ohne Slash, wenn es
-exakt einem Skill-Namen entspricht (Bare-Word-Dispatch). Auch im
+exakt einem Skill-Namen entspricht (Bare-Word-Dispatch). Mehrere Skills
+fuer eine Aufgabe: /<a> /<b> [argumente]. Auch im
 Einmal-Modus: python3 mc.py "/name argumente".
 """
 
@@ -129,6 +130,24 @@ def skills_overview(skills):
     return "\n".join(zeilen)
 
 
+def _skill_kette(skills, name, rest):
+    """'/a /b Aufgabe': mehrere Skills fuer EINE Aufgabe. Die Aufgabe geht in
+    den letzten Skill, dessen Text in den davor; ein Flag gilt, sobald einer
+    der Skills es setzt."""
+    namen = [name]
+    while rest.startswith("/") and len(namen) < 5:
+        kopf, *mehr = rest.split(None, 1)
+        if kopf[1:].lower() not in skills or kopf[1:].lower() in namen:
+            break
+        namen.append(kopf[1:].lower())
+        rest = mehr[0].strip() if mehr else ""
+    text, flags = rest, {"check": False, "analyse": False}
+    for n in reversed(namen):
+        text = render_skill(skills[n], text)
+        flags = {k: flags[k] or v for k, v in skill_flags(skills[n]).items()}
+    return "task", text, flags
+
+
 def expand_input(user, model=""):
     """Verarbeitet eine Eingabe VOR dem Modell-Aufruf.
 
@@ -202,8 +221,7 @@ def expand_input(user, model=""):
         return "print", "Nutzung: /profil speichern|laden <name> · /profil liste", {}
     name = cmd[1:]
     if name in skills:
-        sk = skills[name]
-        return "task", render_skill(sk, rest), skill_flags(sk)
+        return _skill_kette(skills, name, rest)
     kandidaten = ([f"/{s}" for s in skills] + list(BUILTINS))
     tipps = _suggest(cmd, kandidaten)
     msg = f"Unbekanntes Kommando: {cmd}."

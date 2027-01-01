@@ -969,7 +969,8 @@ Setze folgende Aenderung am BESTEHENDEN Projekt um: $ARGUMENTS
 Aufruf: `/weiterentwickeln Gewicht-Feld ergänzen` (interaktiv oder als
 Einmal-Aufgabe: `python3 mc.py "/weiterentwickeln …"`). Das erste Wort
 einer Eingabe wird auch **ohne** Slash als Skill erkannt, wenn es exakt
-einem Skill-Namen entspricht. `/skills` listet alles, `/help` zeigt
+einem Skill-Namen entspricht. Mehrere Skills für eine Aufgabe stehen
+hintereinander: `/design /seo Baue die Startseite`. `/skills` listet alles, `/help` zeigt
 auch die eingebauten Kommandos, und bei Vertippern gibt es „Meintest
 du …?"-Vorschläge.
 
