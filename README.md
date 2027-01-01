@@ -455,6 +455,32 @@ python3 mc.py --check --plan --max-steps 60 "Erstelle ... und pruefe es wirklich
   es das Bildschirmfoto dazu (erkannt über die Modell-Angaben des Servers;
   `MC_VISION=1`/`0` erzwingt es bzw. schaltet es ab).
 
+  **Ein Spiel wirklich testen (`watch`, `fps`):** Ob sich ein Spiel richtig
+  anfühlt, steht in keinem Standbild. Mit `"watch":"<JavaScript-Ausdruck>"`
+  liest `browser_check` während der Schritte laufend einen Wert in der Seite
+  mit, etwa `window.spielstand`, eine Funktion der Seite, die `{leben, punkte,
+  x}` liefert. Das Ergebnis nennt den Stand je Schritt (bei `hold` zu Beginn
+  und am Ende des Haltens, daraus ergibt sich das Tempo) und die Ereignisse:
+  Werte, die nur selten wechseln, also ein verlorenes Leben oder neue Punkte,
+  mit der Zeit des Wechsels. Von bis zu drei Ereignissen entsteht im selben
+  Augenblick ein Momentfoto (`.mc-runtime/browser/moment-1.png` …), zuerst von
+  dem, was fällt. Daran sieht das Modell, ob sich Figur und Gegner beim Treffer
+  überhaupt berührten. `"fps":30` oder `"fps":120` lässt die Seite so oft je
+  Sekunde zeichnen wie ein Bildschirm mit dieser Bildrate: Ein Spiel, das
+  „einen Schritt je Bild“ rechnet, legt dann in derselben Zeit einen anderen
+  Weg zurück. Der Anlass: Bei einem Jump-and-Run fand erst der Mensch, dass es
+  auf seinem Bildschirm doppelt so schnell lief und ein Treffer ohne Berührung
+  zählte; das Modell hatte beides nicht bemerkt. Beides gibt es nur für lokale
+  Seiten. Der Skill `spieltest` (unter `mc_skills/`) macht daraus einen Ablauf:
+  Zustand lesbar machen, jede Welt anspielen, jeden verlorenen Treffer am
+  Momentfoto prüfen, Bildraten vergleichen, beheben, dieselben Züge erneut messen.
+
+  **Bilder im Verlauf:** Die letzten 20 Ergebnisse mit Bildschirmfoto behalten
+  ihr Bild. Ältere verlieren es in Blöcken von zehn, nicht eines je Schritt:
+  Sonst ändert sich ab dem 21. Foto bei jedem Schritt der Anfang des Verlaufs,
+  und ein lokaler Server muss alles neu lesen (gemessen mit einem Verlauf von
+  rund 290.000 Token: aus etwa 10 Sekunden je Schritt wurden 110).
+
   **Was `browser_check` von selbst mitprüft:** Jede lokale Seite wird zusätzlich
   bei Handybreite (390 px) vermessen; ist sie zu breit, nennt der Hinweis das
   Element, das hinausragt. Hat das Modell beim Bedienen etwas gespeichert oder
@@ -1053,6 +1079,21 @@ blieben gleich.
 
 ![Zwei Welten vor und nach dem Lauf mit Bausteinen](docs/screenshots/spielgrafik-mit-bausteinen.jpg)
 
+**Skill `spieltest`.** `mc_skills/spieltest.md` ist das Gegenstück für das
+Spielgefühl: Zustand lesbar machen (`window.spielstand`), jede Welt mit
+`hold`-Schritten und `watch` anspielen, jeden verlorenen Treffer am Momentfoto
+prüfen, denselben Zug mit `fps` 30 und 120 vergleichen, beheben und dieselben
+Züge erneut messen. Probe mit einem kleinen Canvas-Spiel, in das zwei Fehler
+eingebaut waren (Trefferbereich dreimal so breit wie der gezeichnete Gegner,
+ein Schritt je gezeichnetem Bild): `Muse-Glimmer-1.5-30B` fand beide nach zwölf
+Schritten aus den Messwerten („bei 30 fps 360 px, bei 120 fps nach 2 s am
+rechten Rand, und Leben fallen, während noch sichtbare Luft zwischen Figur und
+Gegner ist“) und stellte auf feste Zeitschritte und kleinere Trefferbereiche
+um. In dieser ersten Fassung baute das Modell dabei ungefragt zwei Welten und
+einen Endgegner dazu, weil der Skill sie erwähnte; seither sagt er
+ausdrücklich, dass nur getestet wird, was da ist. Ob das reicht, ist nicht
+nachgemessen.
+
 Vor diesem Lauf hatte das Modell die 3D-Ansicht nie gesehen, weil der
 Test-Browser kein WebGL zeigte, und nur eine flache Ersatzansicht geprüft. Was
 von der Verbesserung auf das Sehen und was auf die Regeln zurückgeht, ist nicht
@@ -1584,5 +1625,5 @@ oder Kosten. Details im Haftungsausschluss in der `LICENSE`-Datei.
 | `mc_web.py`, `mc_web_ui/`, `mc_sitzung.py` | Weboberfläche für laufende Sitzungen und das Mitschreiben dafür (optional, `mc.py` läuft auch ohne) |
 | `docs/screenshots/` | Bilder für diese README (Terminal-Sitzungen von `mc.py` und `po.py`, Vergleich mit und ohne Design-Skill) |
 | `docs/modellvergleich.md` | Messungen mit vielen Modellen: CRUD-Benchmark, Belastungstest mit 41 Wünschen, Stromkosten, gemietete GPUs |
-| `mc_skills/` | Mitgelieferte Skills, u. a. `design.md` (Gestaltungsauftrag), `spielgrafik.md` mit dem Vorlagen-Ordner `spielgrafik/` (Spiele schöner machen) und `crud-personen.md` (Benchmark-Aufgabe) |
+| `mc_skills/` | Mitgelieferte Skills, u. a. `design.md` (Gestaltungsauftrag), `spielgrafik.md` mit dem Vorlagen-Ordner `spielgrafik/` (Spiele schöner machen), `spieltest.md` (Spiele anspielen und messen) und `crud-personen.md` (Benchmark-Aufgabe) |
 | `LICENSE`          | MIT-Lizenz + Haftungsausschluss              |

@@ -1656,7 +1656,13 @@ def _mit_bildern(messages, sehen):
     tragen; die folgen als user-Nachricht nach dem letzten Ergebnis der Gruppe."""
     if not any("_bilder" in m for m in messages):
         return messages
-    behalten = set([i for i, m in enumerate(messages) if m.get("_bilder")][-MAX_BILDER:]) if sehen else set()
+    # Alte Bilder fallen in BLOECKEN weg, nicht eines je Schritt: sonst aendert
+    # sich ab dem 21. Foto bei jedem Schritt der Anfang des Verlaufs, und der
+    # Server muss alles neu lesen (gemessen: 10 s je Schritt wurden 110 s).
+    mit = [i for i, m in enumerate(messages) if m.get("_bilder")] if sehen else []
+    block = max(1, MAX_BILDER // 2)
+    weg = 0 if len(mit) <= MAX_BILDER else (len(mit) - MAX_BILDER + block - 1) // block * block
+    behalten = set(mit[weg:])
     out, offen = [], []
     for i, m in enumerate(messages):
         if offen and m.get("role") != "tool":
@@ -4270,7 +4276,8 @@ def _lokale_adresse(url):
         host = (urlsplit(url).hostname or "").lower()
     except ValueError:
         return False
-    return host in ("localhost", "::1", "0.0.0.0") or host.startswith("127.")
+    # 127.x.y.z ausgeschrieben: "127.beispiel.de" ist ein fremder Rechner
+    return host in ("localhost", "::1", "0.0.0.0") or bool(re.fullmatch(r"127(\.\d{1,3}){3}", host))
 
 
 def _fremde_adresse_fehler(url):
@@ -5342,6 +5349,168 @@ def _halte_tasten(text):
     return tasten
 
 
+# Beobachten ("watch"): Ob sich ein Spiel richtig anfuehlt, steht in keinem
+# Standbild. Wer es baut, merkt nicht, dass die Figur ohne Beruehrung ein Leben
+# verliert oder auf einem schnellen Bildschirm doppelt so schnell laeuft (beides
+# fand bei einem Jump-and-Run erst der Mensch, nicht das Modell). Deshalb liest
+# browser_check waehrend der Schritte laufend einen Ausdruck der Seite mit und
+# fotografiert den Moment, in dem ein selten wechselnder Wert umspringt.
+BEOBACHTE_MAX = 300        # Zeichen fuer den Ausdruck
+BEOBACHTE_TAKT = 0.05      # Sekunden zwischen zwei Messungen: so nah am Ereignis ist das Momentfoto
+BEOBACHTE_FELDER = 12      # so viele Felder eines Objekts werden verfolgt
+EREIGNISSE_MAX = 8         # wechselt ein Wert oefter, ist er ein Verlauf, kein Ereignis
+MOMENT_FOTOS = 3           # Fotos von Ereignissen, die ans Modell gehen
+FPS_GRENZEN = (10, 240)
+_BEOBACHTE_JS = """(() => { try {
+  const h = location.hostname;   // fuehrt ein Schritt auf eine fremde Seite, wird dort nichts gelesen
+  if (location.protocol.startsWith('http') && !/^(localhost|0\\.0\\.0\\.0|\\[::1\\]|127(\\.\\d{1,3}){3})$/.test(h)) throw new Error('fremde Seite');
+  let w = (%s
+  );
+  if (typeof w === 'function') w = w();
+  return JSON.stringify(w === undefined ? null : w);
+} catch (e) { return JSON.stringify({__mc_fehler: String(e)}); } })()"""
+# Bildrate ("fps"): ersetzt requestAnimationFrame durch einen Taktgeber, der so
+# oft je Sekunde zeichnen laesst wie ein Bildschirm mit dieser Bildrate. Ein
+# Spiel, das "einen Schritt je Bild" rechnet, laeuft damit sichtbar anders schnell.
+_FPS_JS = """(() => {
+  const soll = %d, takt = 1000 / soll, offen = new Map();
+  let id = 0, faellig = performance.now() + takt;
+  const stand = window.__mcBilder = {soll, n: 0, t0: 0, t1: 0};
+  window.requestAnimationFrame = (f) => { offen.set(++id, f); return id; };
+  window.cancelAnimationFrame = (n) => { offen.delete(n); };
+  setInterval(() => {
+    const jetzt = performance.now();
+    if (jetzt - faellig > 100) faellig = jetzt;
+    for (let i = 0; i < 4 && jetzt >= faellig; i++, faellig += takt) {
+      if (!offen.size) continue;
+      const dran = [...offen.values()];
+      offen.clear();
+      if (!stand.n++) stand.t0 = faellig;
+      stand.t1 = faellig;
+      for (const f of dran) { try { f(faellig); } catch (e) { setTimeout(() => { throw e; }); } }
+    }
+  }, 2);
+})();"""
+
+
+def _kurz_wert(wert):
+    """Ein beobachteter Wert, so kurz, dass viele in eine Zeile passen."""
+    if isinstance(wert, float):
+        wert = round(wert, 2)
+        return str(int(wert)) if wert == int(wert) else str(wert)
+    if isinstance(wert, str):
+        return wert if len(wert) <= 40 else wert[:40] + "…"
+    return json.dumps(wert, ensure_ascii=False, separators=(",", ":"))[:60]
+
+
+def _kurz_stand(felder):
+    if felder is None:
+        return "(nicht lesbar)"
+    if list(felder) == [""]:
+        return _kurz_wert(felder[""])
+    text = " ".join(f"{name}={_kurz_wert(wert)}" for name, wert in felder.items())
+    return text if len(text) <= 240 else text[:240] + "…"
+
+
+class _Beobachter:
+    """Liest waehrend der Bedienschritte immer wieder denselben Ausdruck der
+    Seite. Merkt sich je Feld, wann es wechselte. Ein Feld, das nur selten
+    wechselt (Leben, Punkte, Zustand), liefert Ereignisse; beim Wechsel wird
+    sofort fotografiert, damit man den Moment sieht. Ein Feld, das laufend
+    wechselt (Position, Uhr), zaehlt nur als Verlauf."""
+
+    def __init__(self, cdp, ausdruck):
+        self.cdp, self.js = cdp, _BEOBACHTE_JS % ausdruck
+        self.start = None          # Zeit des ersten Schritts
+        self.schritt = 0
+        self.fehler = ""           # letzte Fehlermeldung des Ausdrucks
+        self.gelesen = 0
+        self.letzter = None        # zuletzt gelesene Felder (None = nicht lesbar)
+        self.felder = {}           # Name -> {"wechsel": [...], "folge": n, "stetig": bool}
+        self.fotos = []            # {"t", "name", "alt", "neu", "schritt", "daten"}
+        self.verlauf = []          # je Schritt eine Zeile mit dem Stand
+
+    def _lies(self):
+        try:
+            antwort = self.cdp.call("Runtime.evaluate", {"expression": self.js, "returnByValue": True})
+        except OSError as e:
+            self.fehler = str(e)
+            return None
+        if antwort.get("exceptionDetails"):
+            details = antwort["exceptionDetails"]
+            self.fehler = str((details.get("exception") or {}).get("description") or details.get("text") or
+                              "Fehler im Ausdruck").split("\n")[0][:200]
+            return None
+        try:
+            wert = json.loads((antwort.get("result") or {}).get("value") or "null")
+        except ValueError:
+            wert = None
+        if isinstance(wert, dict) and "__mc_fehler" in wert:
+            self.fehler = str(wert["__mc_fehler"])[:200]
+            return None
+        self.gelesen += 1
+        if isinstance(wert, dict):
+            return {str(k)[:30]: v for k, v in list(wert.items())[:BEOBACHTE_FELDER]}
+        return {"": wert}
+
+    def probe(self):
+        felder = self._lies()
+        if felder is not None and self.letzter is not None and self.start is not None:
+            t = time.monotonic() - self.start
+            for name, neu in felder.items():
+                if name not in self.letzter:
+                    continue
+                alt = self.letzter[name]
+                f = self.felder.setdefault(name, {"wechsel": [], "folge": 0, "stetig": False})
+                if neu == alt:
+                    f["folge"] = 0
+                    continue
+                f["folge"] += 1
+                if f["stetig"]:
+                    continue
+                gebrochen = isinstance(neu, float) and not neu.is_integer()
+                if gebrochen or f["folge"] >= 3 or len(f["wechsel"]) >= EREIGNISSE_MAX:
+                    f["stetig"] = True
+                    continue
+                f["wechsel"].append((t, alt, neu, self.schritt))
+                if sum(1 for x in self.fotos if x["name"] == name) < MOMENT_FOTOS and len(self.fotos) < 12:
+                    try:
+                        bild = self.cdp.call("Page.captureScreenshot", {"format": "png"}, timeout=10)
+                        self.fotos.append({"t": t, "name": name, "alt": alt, "neu": neu,
+                                           "schritt": self.schritt, "daten": bild.get("data", "")})
+                    except OSError:
+                        pass
+        self.letzter = felder
+        return felder
+
+    def ergebnis(self):
+        """(Ereignisse nach Zeit, ausgewaehlte Fotos): Ereignisse sind die
+        Wechsel der Felder, die kein Verlauf sind. Fotos zuerst von dem, was
+        faellt oder umschlaegt (Leben weg, Zustand "verloren"), dann von dem,
+        was steigt (Punkte)."""
+        ereignisse = sorted((t, name, alt, neu, schritt) for name, f in self.felder.items() if not f["stetig"]
+                            for t, alt, neu, schritt in f["wechsel"])
+        echte = [x for x in self.fotos if x["daten"] and not self.felder[x["name"]]["stetig"]]
+
+        def steigt(x):
+            zahl = lambda v: isinstance(v, (int, float)) and not isinstance(v, bool)
+            return zahl(x["alt"]) and zahl(x["neu"]) and x["neu"] > x["alt"]
+        fotos = sorted(sorted(echte, key=lambda x: (steigt(x), x["t"]))[:MOMENT_FOTOS], key=lambda x: x["t"])
+        return ereignisse, fotos
+
+
+def _pump(cdp, sekunden):
+    """Wie cdp.pump, liest aber dabei den beobachteten Ausdruck mit."""
+    b = getattr(cdp, "beobachter", None)
+    if not b:
+        cdp.pump(sekunden)
+        return
+    ende = time.monotonic() + sekunden
+    while time.monotonic() < ende:
+        cdp.pump(min(BEOBACHTE_TAKT, max(0.01, ende - time.monotonic())))
+        b.probe()
+
+
 def _browser_schritt(cdp, schritt):
     """Fuehrt EINEN Bedienschritt mit echten Maus-/Tastatur-Ereignissen aus.
     Gibt '' oder den Grund zurueck, warum er nicht ging."""
@@ -5351,12 +5520,12 @@ def _browser_schritt(cdp, schritt):
     art, ziel, text = schritt["do"], schritt.get("target") or "", schritt.get("text") or ""
     if art == "wait":
         if not text:
-            cdp.pump(2.0)
+            _pump(cdp, 2.0)
             return ""
         for _ in range(20):
             if js("document.body.innerText.toLowerCase().includes(" + json.dumps(text.lower()) + ")"):
                 return ""
-            cdp.pump(0.5)
+            _pump(cdp, 0.5)
         return f'Text "{text}" ist nach 10 s nicht zu sehen'
     if art == "hold":
         # Spiele und Zeichenflaechen fragen ab, ob eine Taste UNTEN ist: antippen reicht dort nicht.
@@ -5364,7 +5533,7 @@ def _browser_schritt(cdp, schritt):
         for t in tasten:
             cdp.call("Input.dispatchKeyEvent", dict(t, type="rawKeyDown"))
         try:
-            cdp.pump(min(max(float(schritt.get("seconds") or 1), 0.1), HALTEN_MAX))
+            _pump(cdp, min(max(float(schritt.get("seconds") or 1), 0.1), HALTEN_MAX))
         finally:
             for t in reversed(tasten):
                 cdp.call("Input.dispatchKeyEvent", dict(t, type="keyUp"))
@@ -5409,15 +5578,26 @@ def _browser_bedienen(cdp, schritte):
     Filters); sie gehoeren zur offenen Seite und sind nach dem Neuladen anders."""
     protokoll, stand, geschrieben = [], None, _netz(cdp.events)[0]
     eigene, vorher = set(), _zahlen_zeilen(_seitentext(cdp)) if schritte else {}
+    b = getattr(cdp, "beobachter", None)
+    if b:
+        b.verlauf.append("Start: " + _kurz_stand(b.probe()))
+        b.start = time.monotonic()
     for nr, schritt in enumerate(schritte, 1):
         was = " ".join(f'"{schritt[k]}"' if k != "do" else schritt[k] for k in ("do", "target", "text") if schritt.get(k))
         if schritt["do"] == "hold":
             was += f' {float(schritt.get("seconds") or 1):g} s'
+        if b:
+            b.schritt, davor = nr, _kurz_stand(b.probe())
         grund = _browser_schritt(cdp, schritt)
         if grund:
             return protokoll, f"Schritt {nr} ({was}) ging nicht: {grund}", None
         protokoll.append(f"{nr}. {was}: ok")
-        cdp.pump(0.6)
+        if b and schritt["do"] == "hold":
+            # Stand am ENDE des Haltens: daraus laesst sich das Tempo rechnen
+            b.verlauf.append(f"{nr}. {was}: {davor} -> {_kurz_stand(b.letzter)}")
+        _pump(cdp, 0.6)
+        if b and schritt["do"] != "hold":
+            b.verlauf.append(f"{nr}. {was}: {_kurz_stand(b.probe())}")
         wo = cdp.call("Runtime.evaluate", {"expression": "location.protocol + '//' + location.hostname",
                                            "returnByValue": True})["result"].get("value", "")
         if wo.startswith("http") and not _lokale_adresse(wo):
@@ -5439,7 +5619,7 @@ def _browser_bedienen(cdp, schritte):
     return protokoll, "", stand
 
 
-def _browser_probe(browser, url, foto, schritte=()):
+def _browser_probe(browser, url, foto, schritte=(), watch="", fps=0):
     """Laedt url in einem Headless-Browser und liefert ein dict: error (Text
     oder ''), title, text, hidden_shown, overflow_x, probleme, sonstige."""
     profil = os.path.join(os.path.dirname(foto), "profil")
@@ -5487,14 +5667,29 @@ def _browser_probe(browser, url, foto, schritte=()):
             cdp.call(domaene + ".enable")
         cdp.dialog_ok = not fremd
         cdp.call("Browser.setDownloadBehavior", {"behavior": "deny"})
+        if fps:
+            cdp.call("Page.addScriptToEvaluateOnNewDocument", {"source": _FPS_JS % fps})
         nav = cdp.call("Page.navigate", {"url": url}, timeout=20)
         if nav.get("errorText"):
             return {"error": "nicht erreichbar (" + nav["errorText"] + ")"}
         cdp.pump(15, until="Page.loadEventFired")
         cdp.pump(4.0 if fremd else 2.0)       # Nachlauf: fetch-Aufrufe und erstes Rendern
+        beobachter = cdp.beobachter = _Beobachter(cdp, watch) if watch else None
         protokoll, schritt_fehler, stand = _browser_bedienen(cdp, schritte)
         if schritte:
-            cdp.pump(3.0 if fremd else 1.0)
+            _pump(cdp, 3.0 if fremd else 1.0)
+        cdp.beobachter = None
+        beobachtet = {}
+        if beobachter:
+            ereignisse, momente = beobachter.ergebnis()
+            beobachtet = {"beobachtet": {
+                "verlauf": getattr(beobachter, "verlauf", []), "ereignisse": ereignisse, "momente": momente,
+                "fehler": "" if beobachter.gelesen else beobachter.fehler or "der Ausdruck lieferte nichts"}}
+        if fps:
+            bilder = _cdp_js(cdp, "window.__mcBilder ? JSON.stringify(window.__mcBilder) : ''")
+            bilder = json.loads(bilder) if bilder else {}
+            dauer = (bilder.get("t1", 0) - bilder.get("t0", 0)) / 1000
+            beobachtet["fps_ist"] = round((bilder.get("n", 0) - 1) / dauer) if dauer > 0.5 else 0
         wert = cdp.call("Runtime.evaluate", {"expression": _BROWSER_JS, "returnByValue": True})
         daten = json.loads((wert.get("result") or {}).get("value") or "{}")
         try:
@@ -5509,7 +5704,7 @@ def _browser_probe(browser, url, foto, schritte=()):
         wo = cdp.call("Runtime.evaluate", {"expression": "location.href", "returnByValue": True})
         hier = (wo.get("result") or {}).get("value") or url
         extra = _nachmessen(cdp, stand) if not hier.startswith("http") or _lokale_adresse(hier) else {}
-        return {"error": "", **extra, "bedienbar": int(daten.get("bedienbar") or 0),
+        return {"error": "", **extra, **beobachtet, "bedienbar": int(daten.get("bedienbar") or 0),
                 "title": daten.get("title", ""), "text": daten.get("text", ""),
                 "url": hier,
                 "schritte": protokoll, "schritt_fehler": schritt_fehler, "dialoge": dialoge,
@@ -5676,6 +5871,19 @@ def do_browser_check(args):
         return False, (f'FEHLER: "critique" ist ein kurzer Satz (hoechstens {KRITIK_MAX} Zeichen), der sagt, was das '
                        'Bild zeigt, z.B. "Level 2 eines Jump-and-Run, Herbstwald".')
     kritik = kritik.strip()
+    watch, fps = args.get("watch") or "", args.get("fps") or 0
+    if not isinstance(watch, str) or len(watch) > BEOBACHTE_MAX:
+        return False, (f'FEHLER: "watch" ist ein JavaScript-Ausdruck (hoechstens {BEOBACHTE_MAX} Zeichen), der in der '
+                       'Seite gelesen wird, z.B. "window.spielstand" oder "({leben: spiel.leben, x: spiel.figur.x})".')
+    watch = watch.strip()
+    if isinstance(fps, str) and fps.strip().isdigit():
+        fps = int(fps)
+    if isinstance(fps, bool) or not isinstance(fps, (int, float)) or (fps and not FPS_GRENZEN[0] <= fps <= FPS_GRENZEN[1]):
+        return False, (f'FEHLER: "fps" ist eine Zahl zwischen {FPS_GRENZEN[0]} und {FPS_GRENZEN[1]}: so viele Bilder je '
+                       "Sekunde zeichnet die Seite dann, z.B. 30 oder 120.")
+    fps = int(fps)
+    if (watch or fps) and teile.scheme != "file" and not _lokale_adresse(url):
+        return False, 'FEHLER: "watch" und "fps" gibt es nur fuer lokale Seiten.'
     browser = _find_browser()
     if not browser:
         UI_DIRTY, UI_BEDIENT = False, None  # ohne Browser kann der Check nicht verlangt werden
@@ -5687,11 +5895,13 @@ def do_browser_check(args):
     foto = os.path.join(ordner, "letzter-check.png")
     try:
         os.makedirs(ordner, exist_ok=True)
-        if os.path.exists(foto):
-            os.remove(foto)
+        for name in os.listdir(ordner):
+            if name == "letzter-check.png" or re.fullmatch(r"moment-\d+\.png", name):
+                os.remove(os.path.join(ordner, name))
     except OSError as e:
         return False, f"FEHLER: {ordner} nicht anlegbar: {e}"
-    r = _browser_probe(browser, url, foto, *([schritte] if schritte else []))
+    r = _browser_probe(browser, url, foto, *([schritte] if schritte else []),
+                       **({"watch": watch} if watch else {}), **({"fps": fps} if fps else {}))
     if r.get("error"):
         return False, (f"BROWSER-CHECK {url}: {r['error']}. Laeuft der Server? Starte ihn "
                        'mit "background":true, pruefe mit curl und versuche es erneut.')
@@ -5709,6 +5919,23 @@ def do_browser_check(args):
     if not _lokale_adresse(r.get("url") or url) and (r.get("url") or url).startswith("http"):
         return _fremde_seite(r, url, foto, gespeichert, schritte)
     befunde = [r["schritt_fehler"]] if r.get("schritt_fehler") else []
+    gesehen = r.get("beobachtet") or {}
+    if gesehen.get("fehler"):
+        befunde.append(f'"watch" war nie lesbar: {gesehen["fehler"]}. Der Ausdruck laeuft in der Seite und sieht nur, '
+                       "was dort global erreichbar ist (nichts aus einem Modul). Mach den Zustand erreichbar, z.B. "
+                       "window.spielstand = () => ({leben, punkte, x, y}), und gib \"watch\":\"window.spielstand\" an.")
+    momente = []
+    for nr, m in enumerate(gesehen.get("momente") or [], 1):
+        ziel = os.path.join(ordner, f"moment-{nr}.png")
+        try:
+            with open(ziel, "wb") as f:
+                f.write(base64.b64decode(m["daten"]))
+        except (OSError, ValueError):
+            continue
+        wechsel = f'{m["name"] + " " if m["name"] else ""}{_kurz_wert(m["alt"])} -> {_kurz_wert(m["neu"])}'
+        momente.append((m["t"], m["name"], ziel, wechsel))
+        if SITZUNG:
+            SITZUNG.bild(ziel, f"Moment {m['t']:.1f} s: {wechsel}")
     for text, src, line in r.get("probleme", [])[:8]:
         eintrag = text + (f"  [{urlsplit(src).path or src} Zeile {line}]" if src else "")
         quelle = _source_line(src, line)
@@ -5734,6 +5961,26 @@ def do_browser_check(args):
         zeilen += [f"  - {b}" for b in befunde]
     else:
         zeilen.append("Befunde: keine (keine JavaScript-Fehler, nichts faelschlich sichtbar)")
+    if fps:
+        ist = r.get("fps_ist") or 0
+        zeilen.append(f"Bildrate: auf {fps} Bilder je Sekunde gestellt, " + (
+            f"erreicht {ist}." + (" Die Seite schafft die Bildrate nicht; der Vergleich mit einer anderen taugt nur, "
+                                  "wenn beide erreicht werden." if ist < fps * 0.8 else "")
+            if ist else "aber die Seite zeichnet nicht ueber requestAnimationFrame: hier aendert das nichts."))
+    if gesehen and not gesehen.get("fehler"):
+        zeilen.append(f"Beobachtet ({watch if len(watch) <= 60 else watch[:60] + '…'}); bei hold steht der Stand zu Beginn und am Ende des Haltens:")
+        zeilen += ["  " + z for z in gesehen.get("verlauf") or []]
+        ereignisse = gesehen.get("ereignisse") or []
+        if ereignisse:
+            zeilen.append("Ereignisse (Werte, die nur selten wechseln; Zeit ab dem ersten Schritt):")
+            for t, name, alt, neu, schritt in ereignisse[:12]:
+                bild = next((f"  [Momentfoto {n}]" for n, m in enumerate(momente, 1) if m[0] == t and m[1] == name), "")
+                zeilen.append(f'  {t:.1f} s, Schritt {schritt}: {name + " " if name else ""}{_kurz_wert(alt)} -> '
+                              f"{_kurz_wert(neu)}{bild}")
+            if len(ereignisse) > 12:
+                zeilen.append(f"  … und {len(ereignisse) - 12} weitere")
+        elif schritte:
+            zeilen.append("Ereignisse: keine (kein selten wechselnder Wert hat sich geaendert).")
     if r.get("overflow_x", 0) > 4:
         zeilen.append(f"Hinweis: die Seite ist {r['overflow_x']} px breiter als das Fenster "
                       "(waagerechtes Scrollen bei 1280 px).")
@@ -5758,6 +6005,15 @@ def do_browser_check(args):
     if os.path.isfile(foto):
         zeilen.append("Bildschirmfoto: " + (gespeichert or os.path.relpath(foto, _project_root())))
         if _model_sees(CURRENT_MODEL):
+            for _, _, ziel, _ in momente:
+                with open(ziel, "rb") as f:
+                    NEUE_BILDER.append(base64.b64encode(f.read()).decode())
+            if momente:
+                zeilen.append(f"Es liegen {len(momente) + 1} Bilder bei: zuerst " + "; ".join(
+                    f"Momentfoto {n} ({t:.1f} s, {wechsel})" for n, (t, _, _, wechsel) in enumerate(momente, 1))
+                    + "; zuletzt der Stand am Ende. Ein Momentfoto zeigt das Bild im Augenblick des Wechsels: "
+                    "pruefe daran, ob der Wechsel fuer einen Spieler berechtigt aussieht (beruehren sich Figur und "
+                    "Gegner wirklich, wenn ein Leben weg ist?).")
             with open(foto, "rb") as f:
                 NEUE_BILDER.append(base64.b64encode(f.read()).decode())
             zeilen.append("Das Bild liegt bei. Sieh es dir an wie ein Nutzer: Ist etwas abgeschnitten, "
@@ -5769,8 +6025,11 @@ def do_browser_check(args):
                               + (urteil or "(keine Antwort erhalten)") + "\nNimm die Punkte ernst, die im Bild "
                               "stimmen, behebe sie und lass danach erneut urteilen. Was an der Aufgabe vorbeigeht, "
                               "lass weg.")
-        elif kritik:
-            zeilen.append('Hinweis: "critique" braucht ein Modell, das Bilder lesen kann; es gab keine Bildkritik.')
+        else:
+            if momente:
+                zeilen.append("Momentfotos: " + ", ".join(os.path.relpath(z, _project_root()) for _, _, z, _ in momente))
+            if kritik:
+                zeilen.append('Hinweis: "critique" braucht ein Modell, das Bilder lesen kann; es gab keine Bildkritik.')
     if befunde:
         zeilen.append("Die Seite ist so nicht in Ordnung. Behebe die Befunde und fuehre "
                       "browser_check erneut aus.")
@@ -5846,8 +6105,14 @@ NATIVE_TOOLS = [
                  "hold keeps the keys in text down for seconds (games: ArrowRight+Space); "
                  "wait waits for text to appear. save = new .png file in the project that keeps "
                  "the screenshot. critique = one sentence saying what the screen shows; a second "
-                 "reviewer that sees only the screenshot then lists its weakest spots.",
-                 {"url": _STR, "path": _STR, "save": _STR, "critique": _STR, "steps": {"type": "array", "maxItems": 20, "items": {
+                 "reviewer that sees only the screenshot then lists its weakest spots. watch = a "
+                 "JavaScript expression read in the page all through the steps (a global such as "
+                 "window.gameState, or a function returning {lives, score, x}): you get its value per "
+                 "step, the moments a rarely changing value flipped, and a screenshot of those moments. "
+                 "fps = frames per second the page is made to draw (30, 120): the same steps must give "
+                 "the same watched values at every rate.",
+                 {"url": _STR, "path": _STR, "save": _STR, "critique": _STR, "watch": _STR,
+                  "fps": {"type": "integer", "minimum": FPS_GRENZEN[0], "maximum": FPS_GRENZEN[1]}, "steps": {"type": "array", "maxItems": 20, "items": {
                      "type": "object", "properties": {
                          "do": {"type": "string", "enum": list(_SCHRITT_ARTEN)},
                          "target": _STR, "text": _STR,
@@ -6014,7 +6279,7 @@ Available actions (field "action"):
   grep        -> {"action":"grep","pattern":"<text or regex>"}  (searches file CONTENTS, returns file:line)
   ask         -> {"action":"ask","question":"<question for the user>","options":["<suggested answer>","<other answer>"]}
   run         -> {"action":"run","command":"<shell command>"}  (optional: "background":true for long-running processes like dev servers, "timeout":<sec, max 300>)
-  browser_check -> {"action":"browser_check","url":"http://127.0.0.1:<port>/"}  (loads a LOCAL page in a headless browser: console errors with source line + the text visible after JavaScript ran; alternatively "path":"<html file>"; optional "steps":[{"do":"click|type|select|press|hold|wait","target":"<visible label or CSS selector>","text":"<text or key>"}] operate the page like a user first; hold keeps keys down, e.g. {"do":"hold","text":"ArrowRight+Space","seconds":2}, for games; optional "critique":"<one sentence: what this screen shows>" lets a second reviewer, who sees only the screenshot, list its weakest spots)
+  browser_check -> {"action":"browser_check","url":"http://127.0.0.1:<port>/"}  (loads a LOCAL page in a headless browser: console errors with source line + the text visible after JavaScript ran; alternatively "path":"<html file>"; optional "steps":[{"do":"click|type|select|press|hold|wait","target":"<visible label or CSS selector>","text":"<text or key>"}] operate the page like a user first; hold keeps keys down, e.g. {"do":"hold","text":"ArrowRight+Space","seconds":2}, for games; optional "critique":"<one sentence: what this screen shows>" lets a second reviewer, who sees only the screenshot, list its weakest spots; optional "watch":"<JavaScript expression read in the page during the steps, e.g. window.gameState>" reports its value per step, when a rarely changing value (lives, score) flipped and a screenshot of that moment; optional "fps":30|120 makes the page draw that many frames per second)
   finish      -> {"action":"finish","summary":"<short summary>","assumptions":["<decision you made for the user>"]}
 
 Do NOT use <tool_call> tags, XML-style function calls (e.g. <function=...>),
@@ -6230,7 +6495,11 @@ your work after the last change (at least one run with exit=0):
      same way: {"do":"hold","text":"ArrowRight+Space","seconds":2} keeps keys
      down. 3D (WebGL) is shown too, so judge the picture you get back. When
      looks matter, add "critique":"<what the screen shows>": a reviewer who
-     sees only the picture names what still looks unfinished.
+     sees only the picture names what still looks unfinished. To test how a
+     game PLAYS, expose its state (window.gameState = () => ({lives, score,
+     x, y})) and add "watch":"window.gameState": you get the values per step
+     and a screenshot of the moment a life was lost. Run the same steps with
+     "fps":30 and "fps":120: the distance covered must be the same.
   5. TAKE error messages SERIOUSLY and fix them, then check again.
 Background processes are terminated automatically at the end. Don't rely on
 your memory of what a library 'should have' — check it for real (e.g.

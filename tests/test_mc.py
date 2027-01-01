@@ -11,6 +11,7 @@ import importlib.util
 import io
 import json
 import os
+import re
 import shutil
 import sys
 import urllib.error
@@ -2776,6 +2777,127 @@ def test_browser_check_haelt_tasten_und_zeigt_webgl():
         {"do": "hold", "text": "ArrowRight+Space", "seconds": 1.5}, {"do": "hold", "text": "Shift+ArrowRight", "seconds": 0.4}]})
     assert ok and "x=weit sprung=hoch rennen=ja unten=0 los=4" in msg, msg
     assert 'hold "ArrowRight+Space" 1.5 s: ok' in msg
+
+
+_BILDSPIEL = """<!doctype html><meta charset="utf-8"><title>Spiel</title><p id="aus">-</p>
+<script>
+const unten = new Set(); let x = 0, leben = 3, punkte = 0;
+addEventListener('keydown', e => unten.add(e.code));
+addEventListener('keyup', e => unten.delete(e.code));
+window.spielstand = () => ({leben, x, punkte, uhr: performance.now() / 7});
+function bild() {           // der Fehler, um den es geht: ein Schritt je gezeichnetem Bild
+  if (unten.has('ArrowRight')) x += 2;
+  if (x >= 60 && leben === 3) leben = 2;
+  if (x >= 20 && !punkte) punkte = 10;
+  document.getElementById('aus').textContent = 'leben=' + leben;
+  requestAnimationFrame(bild);
+}
+requestAnimationFrame(bild);
+</script>"""
+
+
+@pytest.mark.skipif(not mc._find_browser(), reason="kein Chromium-artiger Browser installiert")
+def test_browser_check_beobachtet_das_spiel_und_fotografiert_den_moment(monkeypatch):
+    # Wer ein Spiel baut, merkt am Standbild nicht, wo ein Leben verloren geht.
+    with open("spiel.html", "w", encoding="utf-8") as f:
+        f.write(_BILDSPIEL)
+    monkeypatch.setattr(mc, "_model_sees", lambda m: True)
+    mc.NEUE_BILDER.clear()
+    ok, msg = mc.do_browser_check({"path": "spiel.html", "watch": "window.spielstand", "steps": [
+        {"do": "hold", "text": "ArrowRight", "seconds": 1.2}, {"do": "press", "text": "a"}]})
+    assert ok and "Beobachtet (window.spielstand)" in msg, msg
+    assert "  Start: leben=3 x=0 punkte=0 uhr=" in msg
+    # bei hold: Stand zu Beginn und am Ende des Haltens, bei anderen Schritten der Stand danach
+    assert re.search(r'1\. hold "ArrowRight" 1\.2 s: leben=3 x=0 punkte=0 uhr=\S+ -> leben=2 x=\d+ punkte=10 uhr=', msg), msg
+    assert re.search(r'2\. press "a": leben=2 x=\d+ punkte=10', msg), msg
+    # Ereignis ist, was selten wechselt; die Position und die Uhr sind Verlauf
+    ereignisse = msg.split("Ereignisse (")[1].split("Bildschirmfoto:")[0]
+    assert re.search(r"\d\.\d s, Schritt 1: punkte 0 -> 10  \[Momentfoto 1\]", ereignisse), msg
+    assert re.search(r"\d\.\d s, Schritt 1: leben 3 -> 2  \[Momentfoto 2\]", ereignisse), msg
+    assert " x " not in ereignisse and "uhr" not in ereignisse
+    # die Momentfotos liegen vor dem Bild vom Ende bei und im Projekt
+    assert "Es liegen 3 Bilder bei" in msg and len(mc.NEUE_BILDER) == 3
+    assert os.path.getsize(".mc-runtime/browser/moment-2.png") > 500
+    # was faellt, geht vor dem, was steigt: bei nur einem Platz bleibt das verlorene Leben
+    monkeypatch.setattr(mc, "MOMENT_FOTOS", 1)
+    msg = mc.do_browser_check({"path": "spiel.html", "watch": "window.spielstand()", "steps": [
+        {"do": "hold", "text": "ArrowRight", "seconds": 1.2}]})[1]
+    assert "leben 3 -> 2  [Momentfoto 1]" in msg and "punkte 0 -> 10\n" in msg, msg
+    # ein einzelner Wert statt eines Objekts; ohne Bildfaehigkeit stehen die Dateien da
+    monkeypatch.setattr(mc, "_model_sees", lambda m: False)
+    mc.NEUE_BILDER.clear()
+    ok, msg = mc.do_browser_check({"path": "spiel.html", "watch": "document.getElementById('aus').textContent",
+                                   "steps": [{"do": "hold", "text": "ArrowRight", "seconds": 1.2}]})
+    assert ok and "Schritt 1: leben=3 -> leben=2  [Momentfoto 1]" in msg and not mc.NEUE_BILDER, msg
+    assert "Momentfotos: .mc-runtime/browser/moment-1.png" in msg
+    assert not os.path.exists(".mc-runtime/browser/moment-2.png")      # das alte ist weg
+    # nie lesbar ist ein Befund mit dem Hinweis, wie der Zustand erreichbar wird
+    ok, msg = mc.do_browser_check({"path": "spiel.html", "watch": "gibtsnicht.leben", "steps": [{"do": "press", "text": "a"}]})
+    assert not ok and '"watch" war nie lesbar: ReferenceError' in msg and "window.spielstand = () =>" in msg, msg
+    ok, msg = mc.do_browser_check({"path": "spiel.html", "watch": "leben +"})
+    assert not ok and '"watch" war nie lesbar: SyntaxError' in msg, msg
+    # ohne Schritte gibt es den Stand nach dem Laden
+    ok, msg = mc.do_browser_check({"path": "spiel.html", "watch": "({leben})"})
+    assert ok and "  Start: leben=3" in msg and "Ereignisse" not in msg, msg
+
+
+@pytest.mark.skipif(not mc._find_browser(), reason="kein Chromium-artiger Browser installiert")
+def test_browser_check_stellt_die_bildrate():
+    # "Ein Schritt je Bild" ist auf einem Bildschirm mit 120 Bildern je Sekunde doppelt so schnell.
+    with open("spiel.html", "w", encoding="utf-8") as f:
+        f.write(_BILDSPIEL)
+    weit = {}
+    for fps in (30, 120):
+        ok, msg = mc.do_browser_check({"path": "spiel.html", "watch": "window.spielstand().x", "fps": fps,
+                                       "steps": [{"do": "hold", "text": "ArrowRight", "seconds": 1.5}]})
+        assert ok, msg
+        erreicht = int(re.search(rf"Bildrate: auf {fps} Bilder je Sekunde gestellt, erreicht (\d+)\.", msg).group(1))
+        assert abs(erreicht - fps) <= fps * 0.15, msg
+        weit[fps] = int(re.search(r'hold "ArrowRight" 1\.5 s: 0 -> (\d+)', msg).group(1))
+    assert 60 <= weit[30] <= 110 and 3 < weit[120] / weit[30] < 5, weit
+    # eine Seite ohne requestAnimationFrame: die Angabe aendert nichts, und das steht da
+    with open("still.html", "w", encoding="utf-8") as f:
+        f.write("<!doctype html><title>S</title><p>still</p>")
+    ok, msg = mc.do_browser_check({"path": "still.html", "fps": 120})
+    assert ok and "zeichnet nicht ueber requestAnimationFrame" in msg, msg
+
+
+def test_alte_bilder_fallen_in_bloecken_weg(monkeypatch):
+    # Ein Bild je Schritt zu vergessen aendert jedes Mal den Anfang des Verlaufs: der Server liest alles neu.
+    monkeypatch.setattr(mc, "MAX_BILDER", 4)
+
+    def erste_mit_bild(n):
+        verlauf = [{"role": "user", "content": f"Ergebnis {i}", "_bilder": ["QUJD"]} for i in range(n)]
+        aus = mc._mit_bildern(verlauf, True)
+        assert not any("_bilder" in m for m in aus) and len(aus) == n
+        mit = [i for i, m in enumerate(aus) if isinstance(m["content"], list)]
+        assert mit == list(range(mit[0], n))            # behalten werden immer die neuesten
+        return mit[0]
+    assert [erste_mit_bild(n) for n in range(1, 10)] == [0, 0, 0, 0, 2, 2, 4, 4, 6]
+    ohne = mc._mit_bildern([{"role": "user", "content": "x", "_bilder": ["QUJD"]}], False)
+    assert ohne == [{"role": "user", "content": "x"}]
+
+
+def test_watch_und_fps_werden_geprueft(monkeypatch):
+    monkeypatch.setattr(mc, "_find_browser", lambda: pytest.fail("falsche Angaben duerfen keinen Browser starten"))
+    for falsch, grund in (({"watch": "x" * 301}, '"watch" ist ein JavaScript-Ausdruck'), ({"watch": 5}, '"watch" ist'),
+                          ({"fps": 5}, '"fps" ist eine Zahl zwischen 10 und 240'), ({"fps": 1000}, '"fps" ist'),
+                          ({"fps": True}, '"fps" ist'), ({"fps": "schnell"}, '"fps" ist')):
+        ok, msg = mc.do_browser_check({"url": "http://127.0.0.1:1/", **falsch})
+        assert not ok and grund in msg, falsch
+    # lokal ist nur die ausgeschriebene Adresse, kein Rechnername, der mit 127. anfaengt
+    assert mc._lokale_adresse("http://127.0.0.1:5000/") and mc._lokale_adresse("http://127.8.9.1/")
+    assert not mc._lokale_adresse("http://127.beispiel.de/") and not mc._lokale_adresse("http://127.0.0.1.beispiel.de/")
+    assert "127(\\.\\d{1,3}){3}" in mc._BEOBACHTE_JS
+    # fremde Seiten werden nicht ausgelesen und nicht umgestellt
+    monkeypatch.setattr(mc, "WEB", True)
+    monkeypatch.setattr(mc, "_fremde_adresse_fehler", lambda url: "")
+    for extra in ({"watch": "document.cookie"}, {"fps": 30}):
+        ok, msg = mc.do_browser_check({"url": "https://example.com/", **extra})
+        assert not ok and "nur fuer lokale Seiten" in msg
+    schema = next(w for w in mc.NATIVE_TOOLS if w["function"]["name"] == "browser_check")["function"]["parameters"]
+    assert schema["properties"]["watch"] == {"type": "string"} and schema["properties"]["fps"]["maximum"] == 240
+    assert '"watch"' in mc.system_prompt(True) and '"fps"' in mc.system_prompt(True)
 
 
 @pytest.mark.skipif(not mc._find_browser(), reason="kein Chromium-artiger Browser installiert")
