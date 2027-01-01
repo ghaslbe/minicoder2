@@ -436,8 +436,11 @@ python3 mc.py --check --plan --max-steps 60 "Erstelle ... und pruefe es wirklich
   **Bedienen und sehen:** `browser_check` kann die Seite vorher wie ein Nutzer
   bedienen, mit echten Maus- und Tastatur-Ereignissen: `"steps":[{"do":"click",
   "target":"Neu"},{"do":"type","target":"Name","text":"Ada"},{"do":"wait",
-  "text":"Ada"}]`. Es gibt `click`, `type`, `select`, `press` und `wait`; `target`
-  ist die sichtbare Beschriftung oder ein CSS-Selektor. Verdeckte, gesperrte oder
+  "text":"Ada"}]`. Es gibt `click`, `type`, `select`, `press`, `hold` und `wait`; `target`
+  ist die sichtbare Beschriftung oder ein CSS-Selektor. `hold` hält Tasten eine
+  Zeit lang gedrückt (`{"do":"hold","text":"ArrowRight+Space","seconds":2}`,
+  höchstens 10 s): so kann das Modell ein Spiel wirklich spielen, denn dort zählt,
+  ob eine Taste unten ist. Auch 3D-Seiten (WebGL, z.B. three.js) werden gezeichnet. Verdeckte, gesperrte oder
   fehlende Elemente werden mit Grund gemeldet. Versteht das Modell Bilder, bekommt
   es das Bildschirmfoto dazu (erkannt über die Modell-Angaben des Servers;
   `MC_VISION=1`/`0` erzwingt es bzw. schaltet es ab).

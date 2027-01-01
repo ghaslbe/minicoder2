@@ -2752,6 +2752,47 @@ _SEITE = """<!doctype html><title>T</title>
 <script>addEventListener('keydown',e=>{if(e.key==='k'&&e.ctrlKey)liste.innerHTML+='<li>Tastatur</li>'})</script>"""
 
 
+_SPIELSEITE = """<!doctype html><meta charset="utf-8"><title>Spiel</title><p id="gl">?</p><p id="aus">-</p>
+<script>
+const g = document.createElement('canvas').getContext('webgl2') || document.createElement('canvas').getContext('webgl');
+document.getElementById('gl').textContent = g ? 'WebGL geht' : 'WebGL fehlt';
+const unten = new Set(); let x = 0, sprung = 0, rennen = 0, los = 0;
+addEventListener('keydown', e => unten.add(e.code));
+addEventListener('keyup', e => { unten.delete(e.code); los++; });
+setInterval(() => { if (unten.has('ArrowRight')) x++; if (unten.has('Space')) sprung++; if (unten.has('ShiftLeft')) rennen++;
+  document.getElementById('aus').textContent = 'x=' + (x >= 15 ? 'weit' : x) + ' sprung=' + (sprung >= 15 ? 'hoch' : sprung)
+    + ' rennen=' + (rennen >= 3 ? 'ja' : rennen) + ' unten=' + unten.size + ' los=' + los; }, 50);
+</script>"""
+
+
+@pytest.mark.skipif(not mc._find_browser(), reason="kein Chromium-artiger Browser installiert")
+def test_browser_check_haelt_tasten_und_zeigt_webgl():
+    # Ein Spiel fragt ab, ob eine Taste unten IST: antippen bewegt die Figur nicht.
+    with open("spiel.html", "w", encoding="utf-8") as f:
+        f.write(_SPIELSEITE)
+    ok, msg = mc.do_browser_check({"path": "spiel.html", "steps": [{"do": "press", "text": "ArrowRight"}]})
+    assert ok and "x=0 " in msg and "WebGL geht" in msg, msg
+    ok, msg = mc.do_browser_check({"path": "spiel.html", "steps": [
+        {"do": "hold", "text": "ArrowRight+Space", "seconds": 1.5}, {"do": "hold", "text": "Shift+ArrowRight", "seconds": 0.4}]})
+    assert ok and "x=weit sprung=hoch rennen=ja unten=0 los=4" in msg, msg
+    assert 'hold "ArrowRight+Space" 1.5 s: ok' in msg
+
+
+def test_hold_schritt_wird_geprueft():
+    for schritt, grund in (({"do": "hold", "text": "Quatsch"}, 'kennt die Taste "Quatsch" nicht'),
+                           ({"do": "hold"}, "braucht in \"text\" die Tasten"),
+                           ({"do": "hold", "text": "a", "seconds": 60}, "zwischen 0.1 und 10"),
+                           ({"do": "hold", "text": "a", "seconds": True}, "zwischen 0.1 und 10"),
+                           ({"do": "click", "target": "x", "seconds": 1}, "nur bei hold")):
+        assert grund in mc._pruefe_schritte([schritt]), schritt
+    assert mc._pruefe_schritte([{"do": "hold", "text": "ArrowLeft"}, {"do": "hold", "target": "Space", "seconds": 0.2}]) == ""
+    assert [t["code"] for t in mc._halte_tasten("Shift+ArrowRight+space+a")] == ["ShiftLeft", "ArrowRight", "Space", "KeyA"]
+    schema = next(w for w in mc.NATIVE_TOOLS if w["function"]["name"] == "browser_check")["function"]["parameters"]
+    assert "hold" in schema["properties"]["steps"]["items"]["properties"]["do"]["enum"]
+    assert "seconds" in schema["properties"]["steps"]["items"]["properties"]
+    assert "hold" in mc.system_prompt(True)
+
+
 @pytest.mark.skipif(not mc._find_browser(), reason="kein Chromium-artiger Browser installiert")
 def test_browser_check_bedient_die_seite(monkeypatch):
     with open("seite.html", "w", encoding="utf-8") as f:

@@ -5294,7 +5294,28 @@ _TASTEN = {"enter": ("Enter", 13, "\r"), "escape": ("Escape", 27, ""), "esc": ("
            "arrowup": ("ArrowUp", 38, ""), "arrowdown": ("ArrowDown", 40, ""),
            "arrowleft": ("ArrowLeft", 37, ""), "arrowright": ("ArrowRight", 39, ""),
            "space": (" ", 32, " ")}
-_SCHRITT_ARTEN = ("click", "type", "select", "press", "wait")
+_SCHRITT_ARTEN = ("click", "type", "select", "press", "hold", "wait")
+_HALTE_TASTEN = {"shift": ("Shift", "ShiftLeft", 16), "control": ("Control", "ControlLeft", 17),
+                 "ctrl": ("Control", "ControlLeft", 17), "alt": ("Alt", "AltLeft", 18), "space": (" ", "Space", 32)}
+HALTEN_MAX = 10.0      # Sekunden je hold-Schritt
+
+
+def _halte_tasten(text):
+    """Die Tasten eines hold-Schritts ("ArrowRight+Space") als CDP-Angaben;
+    wirft ValueError mit der unbekannten Taste."""
+    tasten = []
+    for t in [t.strip() for t in text.split("+") if t.strip()]:
+        if t.lower() in _HALTE_TASTEN:
+            name, code, nummer = _HALTE_TASTEN[t.lower()]
+        else:
+            name, nummer, _ = _TASTEN.get(t.lower(), (t, ord(t.upper()) if len(t) == 1 else 0, ""))
+            code = ("Key" + name.upper()) if len(name) == 1 and name.isalpha() else name
+        if not nummer:
+            raise ValueError(t)
+        tasten.append({"key": name, "code": code, "windowsVirtualKeyCode": nummer})
+    if not tasten:
+        raise ValueError("")
+    return tasten
 
 
 def _browser_schritt(cdp, schritt):
@@ -5313,6 +5334,17 @@ def _browser_schritt(cdp, schritt):
                 return ""
             cdp.pump(0.5)
         return f'Text "{text}" ist nach 10 s nicht zu sehen'
+    if art == "hold":
+        # Spiele und Zeichenflaechen fragen ab, ob eine Taste UNTEN ist: antippen reicht dort nicht.
+        tasten = _halte_tasten(text or ziel)
+        for t in tasten:
+            cdp.call("Input.dispatchKeyEvent", dict(t, type="rawKeyDown"))
+        try:
+            cdp.pump(min(max(float(schritt.get("seconds") or 1), 0.1), HALTEN_MAX))
+        finally:
+            for t in reversed(tasten):
+                cdp.call("Input.dispatchKeyEvent", dict(t, type="keyUp"))
+        return ""
     if art == "press":
         *mods, taste = [t.strip() for t in (text or ziel).split("+")]
         bits = sum({"alt": 1, "ctrl": 2, "control": 2, "meta": 4, "cmd": 4, "shift": 8}.get(m.lower(), 0) for m in mods)
@@ -5355,6 +5387,8 @@ def _browser_bedienen(cdp, schritte):
     eigene, vorher = set(), _zahlen_zeilen(_seitentext(cdp)) if schritte else {}
     for nr, schritt in enumerate(schritte, 1):
         was = " ".join(f'"{schritt[k]}"' if k != "do" else schritt[k] for k in ("do", "target", "text") if schritt.get(k))
+        if schritt["do"] == "hold":
+            was += f' {float(schritt.get("seconds") or 1):g} s'
         grund = _browser_schritt(cdp, schritt)
         if grund:
             return protokoll, f"Schritt {nr} ({was}) ging nicht: {grund}", None
@@ -5388,7 +5422,11 @@ def _browser_probe(browser, url, foto, schritte=()):
     shutil.rmtree(profil, ignore_errors=True)
     os.makedirs(profil, exist_ok=True)
     proc = subprocess.Popen(
-        [browser, "--headless=new", "--disable-gpu", "--no-first-run",
+        # Ohne --disable-gpu: sonst gibt es kein WebGL, und das Modell sieht von
+        # einer 3D-Seite (three.js, Spiele, Karten) nur deren Fehlermeldung. Fuer
+        # eigene Seiten darf der Browser notfalls in Software rechnen.
+        [browser, "--headless=new", "--no-first-run",
+         *(["--enable-unsafe-swiftshader"] if not url.startswith("http") or _lokale_adresse(url) else []),
          "--no-default-browser-check", "--disable-extensions", "--hide-scrollbars",
          f"--user-data-dir={profil}", "--remote-debugging-port=0",
          "--window-size=1280,900",
@@ -5486,6 +5524,17 @@ def _pruefe_schritte(schritte):
             return f'steps[{nr}]: "target" und "text" muessen Text sein'
         if s["do"] in ("click", "type", "select") and not s.get("target"):
             return f'steps[{nr}]: {s["do"]} braucht "target" (sichtbare Beschriftung oder CSS-Selektor)'
+        if s["do"] == "hold":
+            dauer = s.get("seconds", 1)
+            if isinstance(dauer, bool) or not isinstance(dauer, (int, float)) or not 0 < dauer <= HALTEN_MAX:
+                return f'steps[{nr}]: "seconds" muss eine Zahl zwischen 0.1 und {HALTEN_MAX:g} sein'
+            try:
+                _halte_tasten(s.get("text") or s.get("target") or "")
+            except ValueError as e:
+                return (f'steps[{nr}]: hold kennt die Taste "{e}" nicht' if str(e) else
+                        f'steps[{nr}]: hold braucht in "text" die Tasten, z.B. "ArrowRight" oder "ArrowRight+Space"')
+        elif "seconds" in s:
+            return f'steps[{nr}]: "seconds" gibt es nur bei hold'
     return ""
 
 
@@ -5717,12 +5766,14 @@ NATIVE_TOOLS = [
                  "Optional steps operate the page like a user (real mouse and keyboard) before "
                  "the result is taken; each call starts with a fresh page load. target = visible "
                  "label or CSS selector. press takes a key in text (Enter, Escape, Control+K); "
+                 "hold keeps the keys in text down for seconds (games: ArrowRight+Space); "
                  "wait waits for text to appear. save = new .png file in the project that keeps "
                  "the screenshot.",
                  {"url": _STR, "path": _STR, "save": _STR, "steps": {"type": "array", "maxItems": 20, "items": {
                      "type": "object", "properties": {
                          "do": {"type": "string", "enum": list(_SCHRITT_ARTEN)},
-                         "target": _STR, "text": _STR},
+                         "target": _STR, "text": _STR,
+                         "seconds": {"type": "number", "minimum": 0.1, "maximum": HALTEN_MAX}},
                      "required": ["do"], "additionalProperties": False}}}),
     _tool_schema("explore", "Explore broadly with isolated read-only context.",
                  {"task": _PATH}, ("task",)),
@@ -5884,7 +5935,7 @@ Available actions (field "action"):
   grep        -> {"action":"grep","pattern":"<text or regex>"}  (searches file CONTENTS, returns file:line)
   ask         -> {"action":"ask","question":"<question for the user>","options":["<suggested answer>","<other answer>"]}
   run         -> {"action":"run","command":"<shell command>"}  (optional: "background":true for long-running processes like dev servers, "timeout":<sec, max 300>)
-  browser_check -> {"action":"browser_check","url":"http://127.0.0.1:<port>/"}  (loads a LOCAL page in a headless browser: console errors with source line + the text visible after JavaScript ran; alternatively "path":"<html file>"; optional "steps":[{"do":"click|type|select|press|wait","target":"<visible label or CSS selector>","text":"<text or key>"}] operate the page like a user first)
+  browser_check -> {"action":"browser_check","url":"http://127.0.0.1:<port>/"}  (loads a LOCAL page in a headless browser: console errors with source line + the text visible after JavaScript ran; alternatively "path":"<html file>"; optional "steps":[{"do":"click|type|select|press|hold|wait","target":"<visible label or CSS selector>","text":"<text or key>"}] operate the page like a user first; hold keeps keys down, e.g. {"do":"hold","text":"ArrowRight+Space","seconds":2}, for games)
   finish      -> {"action":"finish","summary":"<short summary>","assumptions":["<decision you made for the user>"]}
 
 Do NOT use <tool_call> tags, XML-style function calls (e.g. <function=...>),
@@ -6096,7 +6147,9 @@ your work after the last change (at least one run with exit=0):
      feature you built by adding steps, e.g. "steps":[{"do":"click",
      "target":"New"},{"do":"type","target":"Name","text":"Ada"},{"do":"click",
      "target":"Save"},{"do":"wait","text":"Ada"}]. Try adding, changing AND
-     deleting if the page offers them.
+     deleting if the page offers them. A game or drawing surface is played the
+     same way: {"do":"hold","text":"ArrowRight+Space","seconds":2} keeps keys
+     down. 3D (WebGL) is shown too, so judge the picture you get back.
   5. TAKE error messages SERIOUSLY and fix them, then check again.
 Background processes are terminated automatically at the end. Don't rely on
 your memory of what a library 'should have' — check it for real (e.g.
