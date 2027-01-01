@@ -199,10 +199,46 @@ def test_raise_max_tokens_grenzen(native, monkeypatch):
     ("write_files", {"files": [{"path": "x"}]}),
     ("write_files", {"files": [{"path": "x", "content": ""}] * 4}),
     ("unknown", {}), ("read_file", []),
+    ("browser_check", {"url": "x", "steps": [{"do": "hold", "text": "a", "seconds": "2"}]}),
+    ("browser_check", {"url": "x", "steps": [{"do": "hold", "text": "a", "seconds": True}]}),
+    ("browser_check", {"url": "x", "steps": [{"do": "hold", "text": "a", "seconds": 11}]}),
 ])
 def test_native_arguments_are_validated_before_dispatch(name, args):
     actions = mc._native_actions(mc.NativeReply(calls=[call(name, args)]), mc._native_tools())
     assert "_parse_error" in actions[0][0]
+
+
+def test_native_hold_step_takes_whole_and_fractional_seconds():
+    # Der erste echte Lauf mit "hold" stuerzte ab: die Pruefung kannte "number" nicht.
+    for sekunden in (2, 1.5):
+        schritte = [{"do": "click", "target": "Start"}, {"do": "hold", "text": "ArrowRight+Space", "seconds": sekunden}]
+        aktion = mc._native_actions(mc.NativeReply(calls=[call("browser_check", {"url": "http://127.0.0.1:1/", "steps": schritte})]),
+                                    mc._native_tools())[0][0]
+        assert aktion["steps"] == schritte and mc._pruefe_schritte(aktion["steps"]) == ""
+
+
+def test_every_tool_schema_uses_only_types_the_validator_knows():
+    gesehen = set()
+
+    def lauf(schema):
+        gesehen.add(schema["type"])
+        for unter in schema.get("properties", {}).values():
+            lauf(unter)
+        if "items" in schema:
+            lauf(schema["items"])
+
+    def probe(schema):      # ein Wert, der zum Schema passt
+        art = schema["type"]
+        if art == "object":
+            return {k: probe(v) for k, v in schema["properties"].items()}
+        if art == "array":
+            return [probe(schema["items"])] * max(1, schema.get("minItems", 0))
+        return {"string": schema.get("enum", ["x"])[0], "integer": schema.get("minimum", 1),
+                "number": schema.get("minimum", 1.5), "boolean": True}[art]
+    for werkzeug in mc.NATIVE_TOOLS:
+        lauf(werkzeug["function"]["parameters"])
+        mc._validate_tool_args(probe(werkzeug["function"]["parameters"]), werkzeug["function"]["parameters"])
+    assert gesehen <= {"object", "array", "string", "integer", "number", "boolean"}
 
 
 def test_native_valid_empty_content_and_replacement():

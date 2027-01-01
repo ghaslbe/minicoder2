@@ -5796,8 +5796,9 @@ def _native_tools(analyse=False, explore=False):
 def _validate_tool_args(value, schema, path="arguments"):
     """Validate the small JSON Schema subset used by our tool definitions."""
     kind = schema["type"]
-    types = {"object": dict, "array": list, "string": str, "integer": int, "boolean": bool}
-    if type(value) is not types[kind]:
+    types = {"object": (dict,), "array": (list,), "string": (str,), "integer": (int,), "boolean": (bool,),
+             "number": (int, float)}
+    if type(value) not in types[kind]:
         raise ValueError(f"{path}: erwartet {kind}")
     if kind == "object":
         props = schema["properties"]
@@ -5814,7 +5815,7 @@ def _validate_tool_args(value, schema, path="arguments"):
             _validate_tool_args(item, schema["items"], f"{path}[]")
     elif kind == "string" and len(value) < schema.get("minLength", 0):
         raise ValueError(f"{path}: leerer Wert")
-    elif kind == "integer" and not schema.get("minimum", -sys.maxsize) <= value <= schema.get("maximum", sys.maxsize):
+    elif kind in ("integer", "number") and not schema.get("minimum", -sys.maxsize) <= value <= schema.get("maximum", sys.maxsize):
         raise ValueError(f"{path}: ausserhalb des erlaubten Bereichs")
 
 
