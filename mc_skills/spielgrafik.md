@@ -68,7 +68,11 @@ aussehen, dass man es gern herzeigt.
    Spielfeld fuellt das Fenster.
 
 10. TEMPO. Es bleibt fluessig: viele gleiche Dinge als Instanzen, Texturen
-    hoechstens 1024 px, beim Weltwechsel alte Dinge freigeben.
+    hoechstens 1024 px, beim Weltwechsel alte Dinge freigeben. Das Spiel laeuft
+    auf jedem Bildschirm gleich schnell: rechne die Spielwelt in festen
+    Zeitschritten (z.B. 60 je Sekunde, aus der vergangenen Zeit bestimmt), nie
+    "ein Schritt je gezeichnetem Bild". Sonst ist auf einem Bildschirm mit
+    120 Bildern je Sekunde alles doppelt so schnell.
 
 Sind in dieser Sitzung oder in der Aufgabe Dienste beschrieben, die Bilder
 oder Toene erzeugen, nutze sie fuer Texturen, Posen und Hintergruende, statt
