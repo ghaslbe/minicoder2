@@ -998,6 +998,25 @@ behob es in einem Folgelauf mit einer CSS-Regel:
 Der Skill muss im Projekt unter `mc_skills/` oder global unter
 `~/.mc/skills/` liegen.
 
+**Skill `spielgrafik`.** `mc_skills/spielgrafik.md` ist das Gegenstück für
+Spiele (Canvas oder three.js): erst ansehen, die fünf schwächsten Stellen des
+Bildes aufschreiben, verbessern, wieder ansehen, mindestens drei Durchgänge.
+Dazu handwerkliche Regeln für Licht, Palette, Flächen, Tiefe, Figuren mit
+Posen, Rückmeldung und Anzeige. Er setzt voraus, dass das Modell sein Spiel
+sehen und anspielen kann; dafür zeichnet `browser_check` auch 3D und hält
+Tasten (`hold`). Ein Jump-and-Run mit three.js, gebaut von
+`Muse-Glimmer-1.5-30B`, oben vor und unten nach einem Lauf mit dem Skill
+(Kristallhöhle und Vulkan):
+
+![Spiel vor und nach dem Skill spielgrafik](docs/screenshots/spielgrafik-vorher-nachher.jpg)
+
+Vor diesem Lauf hatte das Modell die 3D-Ansicht nie gesehen, weil der
+Test-Browser kein WebGL zeigte, und nur eine flache Ersatzansicht geprüft. Was
+von der Verbesserung auf das Sehen und was auf die Regeln zurückgeht, ist nicht
+getrennt gemessen. Texturen und Posen kamen von einem lokalen Bilddienst, den
+ein eigener Skill unter `~/.mc/skills/` beschreibt: so lernt das Modell
+Dienste des eigenen Rechners kennen, ohne dass sie fest in `mc.py` stehen.
+
 **Einstellungen & Profile in der Sitzung:**
 
 - `/settings` zeigt alle Laufzeit-Einstellungen (model, base_url, check,
@@ -1522,5 +1541,5 @@ oder Kosten. Details im Haftungsausschluss in der `LICENSE`-Datei.
 | `mc_web.py`, `mc_web_ui/`, `mc_sitzung.py` | Weboberfläche für laufende Sitzungen und das Mitschreiben dafür (optional, `mc.py` läuft auch ohne) |
 | `docs/screenshots/` | Bilder für diese README (Terminal-Sitzungen von `mc.py` und `po.py`, Vergleich mit und ohne Design-Skill) |
 | `docs/modellvergleich.md` | Messungen mit vielen Modellen: CRUD-Benchmark, Belastungstest mit 41 Wünschen, Stromkosten, gemietete GPUs |
-| `mc_skills/` | Mitgelieferte Skills, u. a. `design.md` (Gestaltungsauftrag) und `crud-personen.md` (Benchmark-Aufgabe) |
+| `mc_skills/` | Mitgelieferte Skills, u. a. `design.md` (Gestaltungsauftrag), `spielgrafik.md` (Spiele schöner machen) und `crud-personen.md` (Benchmark-Aufgabe) |
 | `LICENSE`          | MIT-Lizenz + Haftungsausschluss              |

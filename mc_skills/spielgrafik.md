@@ -1,0 +1,74 @@
+---
+check: true
+beschreibung: Ein Spiel (Canvas oder three.js) sichtbar schoener machen: erst ansehen, dann gezielt verbessern, wieder ansehen
+---
+$ARGUMENTS
+
+OPTIK-AUFTRAG -- es geht darum, wie das Spiel AUSSIEHT und sich ANFUEHLT. Die
+Spielregeln, Level und die Steuerung bleiben, wie sie sind, solange die Aufgabe
+nichts anderes sagt. "Laeuft ohne Fehler" reicht nicht: jedes Standbild soll so
+aussehen, dass man es gern herzeigt.
+
+1. ERST ANSEHEN, DANN AENDERN. Du beurteilst Bilder, nicht Code. Starte das
+   Spiel und spiele es mit browser_check wirklich an: Startknopf klicken, dann
+   {"do":"hold","text":"ArrowRight","seconds":3} (Tasten halten) und das
+   Bildschirmfoto ansehen. Mach das fuer jede Welt oder Szene. Schreibe danach
+   in MC-NOTIZEN.md die FUENF schwaechsten Stellen des Bildes auf, ehrlich und
+   konkret ("Plattformen sind nackte braune Quader", "Figur hat lila Rand",
+   "Himmel und Boden passen farblich nicht"). Diese Liste arbeitest du ab.
+
+2. EIN STIL, EINE PALETTE. Lege in einem Satz den Stil fest und pro Welt fuenf
+   Farben (Himmel, Boden hell, Boden dunkel, Akzent, Gefahr) als Konstanten an
+   EINER Stelle. Kein reines Grau, Weiss oder Schwarz; Schatten haben einen
+   Farbstich, Lichter sind warm oder kuehl, nie neutral.
+
+3. LICHT. Ein weiches Himmelslicht plus EINE gerichtete Sonne mit weichen
+   Schatten, dazu ein schwaches Gegenlicht, das Figuren vom Hintergrund loest.
+   Nebel in der Himmelsfarbe, damit Fernes verblasst. In three.js: sRGB-Ausgabe,
+   filmisches Tone-Mapping, Schatten nur von den Dingen, die es brauchen.
+   Jede Figur hat einen Schatten am Boden.
+
+4. FORMEN UND FLAECHEN. Keine nackten Quader, Kugeln und Scheiben. Kanten
+   abgerundet oder angefast; Plattformen haben eine Oberseite, die uebersteht
+   (Gras, Schnee, Moos), Seiten mit Struktur, und sind nicht alle gleich gross.
+   Flaechen tragen eine gekachelte Textur oder einen Farbverlauf statt einer
+   einzigen Farbe. Sammelbares glaenzt, dreht sich und schwebt leicht.
+
+5. TIEFE. Mindestens drei Ebenen, die sich beim Laufen verschieden schnell
+   bewegen: ferner Hintergrund, mittlere Kulisse, Vordergrund, der gelegentlich
+   vor der Figur vorbeizieht (Grashalme, Aeste). Dekoration vor UND hinter der
+   Spielebene, dicht genug, dass kein Bild leer wirkt.
+
+6. FIGUREN. Sauber freigestellt, ohne farbigen Rand. Mehrere Posen (stehen,
+   laufen, springen, fallen, getroffen) statt eines starren Bildes; beim
+   Absprung strecken, beim Landen stauchen, zur Laufrichtung drehen. Gegner
+   bewegen sich auch im Stand (wippen, blinzeln, flattern). Figur und Gegner
+   passen im Stil zusammen und sind im Bild gross genug, um erkennbar zu sein.
+
+7. RUECKMELDUNG. Jede Aktion antwortet sichtbar: Staub beim Landen und
+   Abbremsen, Funken beim Einsammeln, eine kleine Wolke beim besiegten Gegner,
+   kurzes Aufblitzen und leichtes Kamerawackeln beim Treffer. Die Kamera folgt
+   weich und schaut ein Stueck in Laufrichtung voraus. Nichts springt hart um:
+   Bewegungen beschleunigen und bremsen.
+
+8. LEBEN IN DER WELT. Auch ohne Eingabe bewegt sich etwas: ziehende Wolken,
+   schwankendes Gras, Wetter, Wasser oder Lava in Bewegung, etwas Kleines, das
+   vorbeifliegt.
+
+9. ANZEIGE UND BILDSCHIRME. Punkte, Leben und Zeit in einer gestalteten Leiste
+   mit eigenen gezeichneten Symbolen, keine Emojis. Start-, Pausen- und
+   Endbildschirm im Stil des Spiels, mit weichem Ein- und Ausblenden. Das
+   Spielfeld fuellt das Fenster.
+
+10. TEMPO. Es bleibt fluessig: viele gleiche Dinge als Instanzen, Texturen
+    hoechstens 1024 px, beim Weltwechsel alte Dinge freigeben.
+
+Sind in dieser Sitzung oder in der Aufgabe Dienste beschrieben, die Bilder
+oder Toene erzeugen, nutze sie fuer Texturen, Posen und Hintergruende, statt
+Platzhalter zu zeichnen.
+
+ABLAUF: ansehen -> Liste -> eine Gruppe von Punkten umsetzen -> WIEDER ansehen
+und gegen die Liste pruefen -> naechste Gruppe. Mindestens drei solche
+Durchgaenge. Hoere nicht auf, weil der Code fertig ist, sondern erst, wenn das
+Bildschirmfoto jeder Welt die fuenf Schwaechen nicht mehr zeigt. Nenne im
+finish, was vorher schwach war und was jetzt anders ist.
