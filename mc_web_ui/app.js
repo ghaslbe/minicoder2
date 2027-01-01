@@ -285,9 +285,11 @@ function oeffne() {
   const id = location.hash.slice(1);
   if ($('app').hidden || id === offen) return;
   offen = id; clearTimeout(appZeit); clearTimeout(statUhr); leereAnhaenge(); antwortet = ''; appSicht = appBild = appEndet = ''; $('app-leiste').hidden = true;
-  $('app').classList.toggle('offen', !!id); $('lauf').hidden = !id || id === 'statistik'; $('leer').hidden = !!id; $('statistik').hidden = id !== 'statistik';
-  $('zur-statistik').setAttribute('aria-current', String(id === 'statistik'));
+  $('app').classList.toggle('offen', !!id); $('lauf').hidden = !id || id === 'statistik' || id === 'hilfe'; $('leer').hidden = !!id;
+  $('statistik').hidden = id !== 'statistik'; $('hilfe').hidden = id !== 'hilfe';
+  $('zur-statistik').setAttribute('aria-current', String(id === 'statistik')); $('zur-hilfe').setAttribute('aria-current', String(id === 'hilfe'));
   zeigeListe();
+  if (id === 'hilfe') { if (abbruch) abbruch.abort(); ladeHilfe(); return; }
   if (id === 'statistik') { if (abbruch) abbruch.abort(); statTag = ''; ladeStatistik(); return; }
   if (id) { $('titel').textContent = ''; $('unter').textContent = 'Lädt …'; $('frage').hidden = true; zeigeReiter('verlauf'); folge(id, -1); } else if (abbruch) abbruch.abort();
 }
@@ -400,6 +402,28 @@ $('st-zurueck').onclick = () => { location.hash = ''; };
 $('st-tage').onchange = () => { localStorage.setItem('mc-tage', $('st-tage').value); ladeStatistik(); };
 $('st-mass').onchange = zeigeStatistik;
 if (['7', '30', '90'].includes(localStorage.getItem('mc-tage'))) $('st-tage').value = localStorage.getItem('mc-tage');
+
+/* ---------- Hilfe ---------- */
+async function ladeHilfe() {
+  let d;
+  $('h-neu').disabled = true;
+  try { d = await hole('/api/hilfe'); } catch (f) { if (f.code !== 401) $('h-server').textContent = f.message; return; } finally { $('h-neu').disabled = false; }
+  const woher = { start: 'beim Start der Oberfläche', datei: `in der Datei ${d.konf_datei}`, standard: 'nirgends, es gilt der Standard von mc.py' };
+  $('h-endpunkt').textContent = d.endpunkt; $('h-modell').textContent = d.modell || 'Standard von mc.py';
+  $('h-woher').textContent = d.endpunkt_aus === d.modell_aus ? woher[d.modell_aus] : `Endpunkt ${woher[d.endpunkt_aus]}; Modell ${woher[d.modell_aus]}`;
+  $('h-server').textContent = d.server_fehler || (!d.angebot_zahl ? 'kein Modell' : d.angebot_zahl > 8 ? `${d.angebot_zahl} Modelle` : d.angebot.join(', '));
+  const fremd = !d.server_fehler && d.modell && d.angebot_zahl > 0 && d.angebot_zahl <= d.angebot.length && !d.angebot.includes(d.modell);
+  $('h-warnung').hidden = !fremd; $('h-warnung').textContent = fremd ? `Der Server kennt „${d.modell}“ nicht. Aufträge ohne eigene Einstellung scheitern so.` : '';
+  const start = d.endpunkt_aus === 'start' || d.modell_aus === 'start';
+  $('h-weg-start').hidden = !start; $('h-weg-datei').hidden = start;
+  $('h-befehl').textContent = `MC_BASE_URL=${d.endpunkt} MC_MODEL=NEUER-NAME python3 mc_web.py`;
+  $('h-beispiel').textContent = `{\n  "base_url": "${d.endpunkt}",\n  "model": "NEUER-NAME"\n}`;
+  for (const e of document.querySelectorAll('.h-konf')) e.textContent = d.konf_datei;
+  $('h-notiz-text').hidden = !d.notizen; $('h-notiz-text').textContent = d.notizen; $('h-notiz-datei').textContent = d.notizen_datei;
+}
+$('h-neu').onclick = ladeHilfe;
+$('zur-hilfe').onclick = $('leer-hilfe').onclick = () => { location.hash = 'hilfe'; };
+$('h-zurueck').onclick = () => { location.hash = ''; };
 
 /* ---------- Reiter ---------- */
 function zeigeReiter(name) {

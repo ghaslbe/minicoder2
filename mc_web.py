@@ -13,6 +13,7 @@ import argparse
 import getpass
 import hashlib
 import hmac
+import http.client
 import http.cookies
 import http.server
 import ipaddress
@@ -29,6 +30,8 @@ import sys
 import threading
 import time
 import unicodedata
+import urllib.error
+import urllib.request
 from urllib.parse import parse_qs, urlsplit
 
 import mc_konf
@@ -106,6 +109,62 @@ class Anmeldungen:
     def weg(self, marke):
         with self._schloss:
             self._gueltig.pop(hashlib.sha256(marke.encode()).hexdigest(), None)
+
+
+# ------------------------------ Hilfe: welches Modell arbeitet ------------------------------
+
+NOTIZEN = "hilfe.txt"       # eigene Notizen neben web.json, erscheinen in der Hilfe
+
+
+def _vorgabe(name):
+    """(Wert, Herkunft) fuer Auftraege ohne eigene mc.json, so wie mc.py es beim Start liest."""
+    feld = mc_konf.FELDER[name]
+    if os.environ.get(feld.umgebung):
+        return os.environ[feld.umgebung], "start"
+    wert = mc_konf.global_lesen().get(name)
+    return (str(wert), "datei") if wert else (feld.standard, "standard")
+
+
+class _KeineUmleitung(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, *a, **k):        # der Schluessel geht nur an den eingestellten Endpunkt
+        return None
+
+
+def frage_modelle(endpunkt, schluessel="", frist=2.0):
+    """Was der Modell-Server unter /models anbietet: (Namen, Fehlertext)."""
+    if not re.match(r"https?://[^/]", endpunkt or ""):
+        return [], "Der Endpunkt ist keine http-Adresse."
+    anfrage = urllib.request.Request(endpunkt.rstrip("/") + "/models",
+                                     headers={"Authorization": "Bearer " + schluessel} if schluessel else {})
+    try:
+        with urllib.request.build_opener(_KeineUmleitung).open(anfrage, timeout=frist) as antwort:
+            daten = json.loads(antwort.read(2_000_000))
+        return [str(m["id"]) for m in daten["data"] if isinstance(m, dict) and m.get("id")], ""
+    except urllib.error.HTTPError as e:
+        return [], f"Der Server antwortet mit Fehler {e.code}."
+    except (OSError, ValueError, KeyError, TypeError, http.client.HTTPException):
+        return [], "Der Server antwortet nicht."
+
+
+def _kurz(pfad):
+    heim = os.path.expanduser("~")
+    return "~" + pfad[len(heim):] if pfad.startswith(heim + os.sep) else pfad
+
+
+def hilfe_daten():
+    (endpunkt, endpunkt_aus), (modell, modell_aus) = _vorgabe("base_url"), _vorgabe("model")
+    schluessel = os.environ["MC_API_KEY"] if "MC_API_KEY" in os.environ else str(mc_konf.global_lesen().get("api_key") or "")
+    namen, fehler = frage_modelle(endpunkt, schluessel)
+    datei = os.path.join(os.path.dirname(einstellungen_pfad()), NOTIZEN)
+    try:
+        with open(datei, encoding="utf-8", errors="replace") as f:
+            notizen = f.read(20_000).strip()
+    except OSError:
+        notizen = ""
+    return {"endpunkt": endpunkt, "endpunkt_aus": endpunkt_aus, "modell": modell, "modell_aus": modell_aus,
+            "angebot": namen[:40], "angebot_zahl": len(namen), "server_fehler": fehler,
+            "konf_datei": _kurz(os.environ.get("MC_CONFIG") or os.path.expanduser("~/.mc.json")),
+            "notizen": notizen, "notizen_datei": _kurz(datei)}
 
 
 # ------------------------------ Sitzungen und Projekte ------------------------------
@@ -609,6 +668,8 @@ class Anfrage(http.server.BaseHTTPRequestHandler):
             return self._fehler(401, "Bitte anmelden.")
         if teile.path == "/api/uebersicht":
             return self._json({"sitzungen": sitzungen()})
+        if teile.path == "/api/hilfe":
+            return self._json(hilfe_daten())
         if teile.path == "/api/statistik":
             tage = parse_qs(teile.query).get("tage", ["7"])[0]
             return self._json({"tage": mc_verbrauch.tage(int(tage) if tage.isdigit() else 7), "preise": mc_verbrauch.preise()})

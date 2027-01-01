@@ -1446,6 +1446,39 @@ Gezählt wird, was der Modell-Server nach jeder Antwort meldet, auch für `po.py
 und Läufe im Terminal; abgebrochene Anfragen fehlen. Die Zahlen liegen ohne
 Inhalte unter `~/.mc/verbrauch/`, eine Datei pro Tag.
 
+**Hilfe:** Unten links öffnet **Hilfe** kurze Anleitungen zum Aufklappen: Auftrag
+geben, mitlesen und steuern, weitermachen, App starten, Einstellungen je Ordner,
+Statistik, Passwort. Was in `~/.mc/hilfe.txt` steht, erscheint dort unter **Eigene
+Notizen**, z.B. die Befehle, mit denen du deine Modelle startest.
+
+**Modell wechseln:** Das gleichnamige Thema der Hilfe zeigt, was gerade gilt
+(Endpunkt, Modell und woher die Angaben stammen), und fragt den Modell-Server,
+welche Modelle er anbietet. Kennt er den eingestellten Namen nicht, steht dort
+eine Warnung. Der Name muss genau stimmen: Splash etwa lehnt Anfragen an ein
+anderes als das geladene Modell ab.
+
+![Hilfe: Modell wechseln](docs/screenshots/mc-web-hilfe.png)
+
+- **Für ein Projekt:** beim neuen Auftrag **Einstellungen für diesen Ordner**,
+  dort Modell und bei Bedarf Endpunkt. Gilt ab dem nächsten Auftrag in diesem
+  Ordner, ohne Neustart.
+- **Für alle Projekte:** Hat `mc_web.py` beim Start `MC_BASE_URL` und `MC_MODEL`
+  mitbekommen, dann beenden und mit den neuen Werten starten; laufende Aufträge
+  arbeiten dabei weiter. Stehen beide stattdessen in `~/.mc.json`, genügt es, die
+  Datei zu ändern: sie wird bei jedem Auftrag neu gelesen.
+- **Im Modell-Server ein anderes Modell laden,** hier mit Splash auf demselben
+  Port. Das zweite Modell liegt in einem Ordner, `--model` legt den Namen fest:
+
+```bash
+splash serve --model-dir /pfad/zum/modell --model mein/modell-b --port 8001
+MC_BASE_URL=http://127.0.0.1:8001/v1 MC_MODEL=mein/modell-b python3 mc_web.py
+```
+
+Eine offene Sitzung behält ihr Modell, bis du sie beendest und dort weiterschreibst.
+Zwei große Modelle gleichzeitig brauchen doppelt so viel Arbeitsspeicher; sollen
+beide laufen, bekommt das zweite einen eigenen Port, und der Endpunkt wird je
+Projekt gewählt.
+
 `mc.py` legt jeden Lauf unter `~/.mc/sitzungen/<Datum-Uhrzeit-Kürzel>/` ab, nur
 für dich lesbar. Sitzungen aus der Oberfläche bleiben, bis du sie löschst, von
 Läufen im Terminal die letzten 60. `MC_SITZUNG=0` schaltet das und die

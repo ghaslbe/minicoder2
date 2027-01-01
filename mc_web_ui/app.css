@@ -67,9 +67,9 @@ form label { display: block; margin: 16px 0 4px; font-size: 14px; font-weight: 6
 .s-gut { color: var(--success); } .s-schlecht { color: var(--danger); }
 
 .leiste footer { display: flex; justify-content: space-between; }
-.statistik { height: 100%; display: flex; flex-direction: column; min-height: 0; }
-.statistik .kopf { border-bottom: 1px solid var(--border); }
-.statistik .kopf h2 { flex: 1; }
+.statistik, .hilfe { height: 100%; display: flex; flex-direction: column; min-height: 0; }
+:is(.statistik, .hilfe) .kopf { border-bottom: 1px solid var(--border); }
+:is(.statistik, .hilfe) .kopf h2 { flex: 1; }
 .statistik h3 { margin: 24px 0 12px; font-size: 15px; font-weight: 650; }
 .statistik .rolle > h3:first-child { margin-top: 0; }
 .st-wahl { display: flex; gap: 8px; }
@@ -105,6 +105,24 @@ form label { display: block; margin: 16px 0 4px; font-size: 14px; font-weight: 6
 .statistik th { font-size: 13px; font-weight: 400; color: var(--muted); }
 .statistik :is(th, td):first-child { padding-left: 0; text-align: left; }
 .teile :is(th, td):first-child { max-width: 0; width: 60%; overflow: hidden; text-overflow: ellipsis; }
+.hilfe .rolle > * { max-width: 72ch; }
+.hilfe details { margin: 0; border-bottom: 1px solid var(--border); }
+.hilfe summary { min-height: 0; padding: 14px 0; font-size: 15px; }
+.hilfe details > div { padding: 0 0 20px; }
+.hilfe details > div > :first-child { margin-top: 0; }
+.hilfe :is(p, ol, ul, dl, pre) { margin-top: 12px; }
+.hilfe :is(ol, ul) { padding-left: 22px; }
+.hilfe li + li { margin-top: 6px; }
+.hilfe h4 { margin-top: 24px; font-size: 14px; }
+.hilfe code, .hilfe pre { font: 13px/1.55 var(--mono); overflow-wrap: anywhere; }
+.hilfe code { padding: 1px 5px; border-radius: 4px; background: var(--surface-2); }
+.hilfe pre { padding: 12px; border-radius: var(--r1); background: var(--surface-2); white-space: pre-wrap; }
+.h-stand { padding: 4px 12px; border: 1px solid var(--border); border-radius: var(--r1); }
+.h-stand > div { display: grid; grid-template-columns: 170px minmax(0, 1fr); gap: 0 12px; padding: 8px 0; }
+.h-stand > div + div { border-top: 1px solid var(--border); }
+.h-stand dt { color: var(--muted); font-size: 13px; }
+.h-stand dd { margin: 0; overflow-wrap: anywhere; }
+.h-stand .verweis { min-height: 0; font-size: 13px; }
 .blatt { min-width: 0; min-height: 0; background: var(--surface); }
 .leer { height: 100%; display: grid; place-content: center; gap: 8px; padding: 24px; text-align: center; }
 .lauf { position: relative; height: 100%; display: flex; flex-direction: column; min-height: 0; }
@@ -226,6 +244,7 @@ summary { min-height: 32px; font-weight: 600; font-size: 14px; cursor: pointer; 
   #belegt-dialog .dialog-knoepfe { flex-direction: column-reverse; }
   #belegt-dialog .dialog-knoepfe button { width: 100%; min-height: 48px; }
   .statistik .kopf { flex-wrap: wrap; }
+  .h-stand > div { grid-template-columns: minmax(0, 1fr); }
   .st-wahl { width: 100%; } .st-wahl select { flex: 1; font-size: 16px; }
   .zahlen { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .kopf-text { flex-basis: calc(100% - 60px); }

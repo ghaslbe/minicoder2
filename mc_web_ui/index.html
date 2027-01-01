@@ -33,13 +33,157 @@
       <button id="neu" class="haupt" aria-label="Neuer Auftrag" title="Neuer Auftrag"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg><span>Neuer Auftrag</span></button>
     </header>
     <nav id="liste" aria-label="Sitzungen"></nav>
-    <footer><button id="zur-statistik" class="still">Statistik</button><button id="abmelden" class="still">Abmelden</button></footer>
+    <footer><button id="zur-statistik" class="still">Statistik</button><button id="zur-hilfe" class="still">Hilfe</button><button id="abmelden" class="still">Abmelden</button></footer>
   </aside>
 
   <section class="blatt" aria-live="off">
     <div id="leer" class="leer">
       <p>Wähle einen Lauf aus der Liste oder gib einen neuen Auftrag.</p>
       <p class="leise">Auch Läufe, die du im Terminal startest, erscheinen hier.</p>
+      <p><button type="button" id="leer-hilfe" class="verweis">So funktioniert mc</button></p>
+    </div>
+    <div id="hilfe" class="hilfe" hidden>
+      <header class="kopf">
+        <button id="h-zurueck" class="still nur-schmal" aria-label="Zurück zur Liste">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 5l-7 7 7 7"/></svg>
+        </button>
+        <h2>Hilfe</h2>
+      </header>
+      <div class="rolle">
+        <p class="leise">Tippe ein Thema an, um es aufzuklappen.</p>
+        <details>
+          <summary>Einen Auftrag geben</summary>
+          <div>
+            <ol>
+              <li>„Neuer Auftrag“ öffnen.</li>
+              <li>Den Ordner wählen, in dem gearbeitet wird. Für ein neues Projekt bei „Neuer Unterordner“ einen Namen eintragen.</li>
+              <li>Beschreiben, was entstehen soll, und „Starten“.</li>
+            </ol>
+            <ul>
+              <li><b>Dateien mitgeben:</b> CSV, PDF, Bilder und alles andere. Sie landen im Projekt im Ordner <code>uploads</code>.</li>
+              <li><b>Gründlich prüfen:</b> mc probiert das Ergebnis aus, bevor es fertig meldet. Eine Web-App startet es dazu und bedient sie im Browser, auch in Handybreite.</li>
+              <li><b>Selbstständig arbeiten:</b> mc fragt nicht bei jeder Änderung um Erlaubnis. Echte Rückfragen stellt es trotzdem.</li>
+              <li>In einem Ordner arbeitet immer nur ein Auftrag. Ist der Ordner belegt, kannst du deinen Text als Zusatz schicken oder ihn danach starten lassen.</li>
+            </ul>
+          </div>
+        </details>
+        <details>
+          <summary>Während mc arbeitet</summary>
+          <div>
+            <ul>
+              <li><b>Verlauf:</b> zeigt Schritt für Schritt, was mc tut. „Technik zeigen“ blendet Token-Zahlen und Einzelheiten ein.</li>
+              <li><b>Zusatz schicken:</b> Was du während der Arbeit ins Feld unten schreibst, liest mc vor dem nächsten Schritt.</li>
+              <li><b>Fragen:</b> Will mc etwas wissen oder braucht eine Erlaubnis, erscheint die Frage über dem Eingabefeld. In der Liste steht dann „wartet auf dich“. Beim selbstständigen Arbeiten entscheidet mc nach einer Frist selbst.</li>
+              <li><b>Pause</b> hält nach dem laufenden Schritt an. <b>Stopp</b> bricht sofort ab, geschriebene Dateien bleiben.</li>
+              <li><b>Bilder:</b> Bildschirmfotos, die mc beim Prüfen gemacht hat.</li>
+              <li><b>Änderungen:</b> was sich seit Beginn des Laufs an den Dateien geändert hat.</li>
+            </ul>
+          </div>
+        </details>
+        <details>
+          <summary>Weitermachen, beenden, löschen</summary>
+          <div>
+            <ul>
+              <li>Ist ein Auftrag fertig, bleibt die Sitzung offen und wartet auf den nächsten. Schreib einfach unten weiter, mc kennt das bisherige Gespräch.</li>
+              <li><b>Beenden</b> schließt die Sitzung. Auch danach kannst du dort weiterschreiben: mc setzt das Gespräch fort.</li>
+              <li><b>Löschen</b> entfernt Verlauf, Bilder und Gespräch einer beendeten Sitzung. Die Dateien im Projekt bleiben.</li>
+              <li>Auch Läufe, die du im Terminal mit <code>mc.py</code> startest, stehen in der Liste und lassen sich von hier steuern.</li>
+            </ul>
+          </div>
+        </details>
+        <details>
+          <summary>Die gebaute App starten</summary>
+          <div>
+            <ul>
+              <li>Hat ein Projekt etwas zum Starten, erscheint über dem Verlauf eine Leiste mit „App starten“, „App öffnen“ und „App beenden“.</li>
+              <li>Starten geht, sobald mc in dem Ordner nicht mehr arbeitet.</li>
+              <li>„App öffnen“ funktioniert auch vom Handy aus: die Oberfläche reicht die App weiter.</li>
+              <li>Wie gestartet wird, steht im Projekt in der Datei <code>mc-start.json</code>. mc legt sie beim Bauen an.</li>
+            </ul>
+          </div>
+        </details>
+        <details>
+          <summary>Einstellungen für einen Ordner</summary>
+          <div>
+            <ol>
+              <li>„Neuer Auftrag“ öffnen und den Ordner wählen.</li>
+              <li>„Einstellungen für diesen Ordner“ antippen.</li>
+              <li>Ändern und speichern.</li>
+            </ol>
+            <p>Die Einstellungen gelten ab dem nächsten Auftrag in diesem Ordner und stehen dort in der Datei <code>mc.json</code>. Einstellbar sind unter anderem Modell, Endpunkt, die höchste Zahl der Schritte, Internet für Kommandos und ob mc fremde Webseiten öffnen darf.</p>
+          </div>
+        </details>
+        <details id="h-modell-thema">
+          <summary>Modell wechseln</summary>
+          <div>
+            <p>mc schickt jeden Auftrag an einen Modell-Server, zum Beispiel Splash, LM Studio oder Ollama. Zwei Angaben legen fest, welches Modell arbeitet:</p>
+            <ul>
+              <li><b>Endpunkt:</b> die Adresse des Servers.</li>
+              <li><b>Modell:</b> der Name, unter dem der Server das Modell anbietet. Er muss genau stimmen, sonst lehnen viele Server die Anfrage ab.</li>
+            </ul>
+            <h4>Gerade eingestellt</h4>
+            <dl class="h-stand">
+              <div><dt>Endpunkt</dt><dd id="h-endpunkt">Lädt …</dd></div>
+              <div><dt>Modell</dt><dd id="h-modell"></dd></div>
+              <div><dt>Festgelegt</dt><dd id="h-woher"></dd></div>
+              <div><dt>Der Server bietet an</dt><dd><span id="h-server"></span> <button type="button" id="h-neu" class="verweis">Neu prüfen</button></dd></div>
+            </dl>
+            <p id="h-warnung" class="warnung" hidden></p>
+            <p class="leise">Das gilt für alle Aufträge in Ordnern ohne eigene Einstellung.</p>
+            <h4>Nur für ein Projekt wechseln</h4>
+            <ol>
+              <li>„Neuer Auftrag“ öffnen und den Ordner des Projekts wählen.</li>
+              <li>„Einstellungen für diesen Ordner“ antippen.</li>
+              <li>Bei „Modell“ den neuen Namen eintragen. Läuft das Modell auf einem anderen Server, auch „Endpunkt“ ändern.</li>
+              <li>Speichern. Es gilt ab dem nächsten Auftrag in diesem Ordner, ein Neustart ist nicht nötig.</li>
+            </ol>
+            <h4>Für alle Projekte wechseln</h4>
+            <div id="h-weg-start" hidden>
+              <p>Die Oberfläche hat Endpunkt und Modell beim Start mitbekommen. Beende sie im Terminal mit Strg+C und starte sie wie gewohnt, nur mit den neuen Angaben davor:</p>
+              <pre id="h-befehl"></pre>
+              <p>Aufträge, die gerade laufen, arbeiten dabei weiter. Du meldest dich danach neu an.</p>
+              <p>Ohne Neustart geht es so: die Oberfläche einmal ohne <code>MC_BASE_URL</code> und <code>MC_MODEL</code> starten und beides in die Datei <code class="h-konf"></code> eintragen. Dann genügt es künftig, die Datei zu ändern.</p>
+            </div>
+            <div id="h-weg-datei" hidden>
+              <p>Trage in der Datei <code class="h-konf"></code> bei <code>"model"</code> den neuen Namen ein. Ist es ein anderer Server, auch bei <code>"base_url"</code> die Adresse:</p>
+              <pre id="h-beispiel"></pre>
+              <p>Das gilt ab dem nächsten Auftrag, ein Neustart ist nicht nötig.</p>
+            </div>
+            <h4>Im Modell-Server ein anderes Modell laden</h4>
+            <p>Soll unter derselben Adresse ein anderes Modell laufen: den Modell-Server beenden und mit dem anderen Modell starten. Wie das geht, steht in seiner Anleitung. Hat das Modell dort einen anderen Namen, trage ihn danach wie oben ein. Mit „Neu prüfen“ siehst du, was der Server jetzt anbietet.</p>
+            <p>Zwei große Modelle gleichzeitig brauchen doppelt so viel Arbeitsspeicher. Sollen trotzdem beide laufen, bekommt der zweite Server einen eigenen Port, und du wählst je Projekt über den Endpunkt.</p>
+            <h4>Gut zu wissen</h4>
+            <ul>
+              <li>Eine offene Sitzung behält ihr Modell. Damit sie das neue nimmt: „Beenden“ und dort weiterschreiben.</li>
+              <li>Welches Modell eine Sitzung nutzt, steht unter ihrem Titel.</li>
+              <li>Die Statistik zählt nach Modellnamen. Verschiedene Namen bleiben dort getrennt.</li>
+            </ul>
+          </div>
+        </details>
+        <details>
+          <summary>Statistik</summary>
+          <div>
+            <p>Die Statistik zeigt für jeden Tag, wie viel an das Modell gesendet und von ihm empfangen wurde, dazu Anfragen und Modellzeit, aufgeteilt nach Projekt und Modell. Trägst du einen Vergleichspreis ein, rechnet sie aus, was dasselbe bei einem Anbieter gekostet hätte.</p>
+          </div>
+        </details>
+        <details>
+          <summary>Anmeldung und Passwort</summary>
+          <div>
+            <ul>
+              <li>Wer angemeldet ist, steuert Programme auf diesem Rechner. Nutze die Oberfläche nur in einem Netz oder VPN, dem du vertraust.</li>
+              <li>Neues Passwort: im Terminal <code>python3 mc_web.py --passwort</code>, danach die Oberfläche neu starten.</li>
+              <li>Nach jedem Neustart der Oberfläche meldest du dich neu an.</li>
+            </ul>
+          </div>
+        </details>
+        <details id="h-notizen">
+          <summary>Eigene Notizen</summary>
+          <div>
+            <pre id="h-notiz-text" hidden></pre>
+            <p class="leise">Was in der Datei <code id="h-notiz-datei"></code> auf diesem Rechner steht, erscheint hier. Praktisch für eigene Befehle, etwa zum Starten deiner Modelle.</p>
+          </div>
+        </details>
+      </div>
     </div>
     <div id="statistik" class="statistik" hidden>
       <header class="kopf">

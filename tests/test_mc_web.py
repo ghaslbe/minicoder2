@@ -806,3 +806,83 @@ def test_statistik_zaehlt_gleichzeitige_laeufe_vollstaendig(heim, monkeypatch):
     faeden = [threading.Thread(target=lambda: [mc_verbrauch.merke("m", "p", {"prompt_tokens": 1}, 0) for _ in range(100)]) for _ in range(8)]
     [f.start() for f in faeden]; [f.join() for f in faeden]
     assert mc_verbrauch.tage(1)[0]["gesendet"] == 800
+
+
+# ------------------------------ Hilfe ------------------------------
+
+def _modell_server(antwort):
+    """Kleiner Server, der wie ein Modell-Server auf /v1/models antwortet."""
+    import http.server
+    gesehen = []
+
+    class Modelle(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            gesehen.append((self.path, self.headers.get("Authorization")))
+            code, kopf, inhalt = antwort
+            self.send_response(code)
+            for k, v in kopf.items():
+                self.send_header(k, v)
+            self.send_header("Content-Length", str(len(inhalt)))
+            self.end_headers()
+            self.wfile.write(inhalt)
+
+        def log_message(self, *a):
+            pass
+
+    server = http.server.HTTPServer(("127.0.0.1", 0), Modelle)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    return server, f"http://127.0.0.1:{server.server_address[1]}/v1", gesehen
+
+
+def test_hilfe_zeigt_endpunkt_modell_und_was_der_server_anbietet(web, heim, monkeypatch):
+    liste = json.dumps({"data": [{"id": "haus/modell-a"}, {"id": "modell-b"}, {"ohne": 1}]}).encode()
+    fern, adresse, gesehen = _modell_server((200, {}, liste))
+    monkeypatch.setenv("MC_CONFIG", str(heim / "global.json"))
+    (heim / "global.json").write_text(json.dumps({"model": "aus-datei", "base_url": adresse + "/", "api_key": "global-geheim"}))
+    for name in ("MC_BASE_URL", "MC_MODEL", "MC_API_KEY"):
+        monkeypatch.delenv(name, raising=False)
+    assert web("/api/hilfe")[0] == 401
+    keks = anmelden(web)
+    code, d = web("/api/hilfe", keks=keks)[:2]
+    assert code == 200 and (d["endpunkt"], d["endpunkt_aus"], d["modell"], d["modell_aus"]) == (adresse + "/", "datei", "aus-datei", "datei")
+    assert d["angebot"] == ["haus/modell-a", "modell-b"] and d["angebot_zahl"] == 2 and d["server_fehler"] == ""
+    assert gesehen == [("/v1/models", "Bearer global-geheim")] and "global-geheim" not in json.dumps(d)
+    assert d["konf_datei"] == str(heim / "global.json") and d["notizen"] == ""
+    # Was die Oberflaeche beim Start mitbekommen hat, geht vor: so liest es auch mc.py.
+    monkeypatch.setenv("MC_MODEL", "vom-start")
+    monkeypatch.setenv("MC_BASE_URL", "http://127.0.0.1:9/v1")
+    d = web("/api/hilfe", keks=keks)[1]
+    assert (d["modell"], d["modell_aus"], d["endpunkt"], d["endpunkt_aus"]) == ("vom-start", "start", "http://127.0.0.1:9/v1", "start")
+    assert d["angebot"] == [] and d["server_fehler"] == "Der Server antwortet nicht."
+    fern.shutdown()
+
+
+def test_hilfe_standard_und_eigene_notizen(web, heim, monkeypatch):
+    monkeypatch.setenv("MC_CONFIG", str(heim / "gibt-es-nicht.json"))
+    for name in ("MC_BASE_URL", "MC_MODEL", "MC_API_KEY"):
+        monkeypatch.delenv(name, raising=False)
+    gefragt = []
+    monkeypatch.setattr(mc_web, "frage_modelle", lambda endpunkt, schluessel="": gefragt.append((endpunkt, schluessel)) or (["m"], ""))
+    keks = anmelden(web)
+    d = web("/api/hilfe", keks=keks)[1]
+    assert (d["endpunkt"], d["endpunkt_aus"], d["modell"], d["modell_aus"]) == ("http://localhost:1234/v1", "standard", "", "standard")
+    assert gefragt == [("http://localhost:1234/v1", "")] and d["notizen"] == "" and d["notizen_datei"].endswith("hilfe.txt")
+    (heim / "mc" / "hilfe.txt").write_text("Modell B starten:\n  server --modell b\n", encoding="utf-8")
+    assert web("/api/hilfe", keks=keks)[1]["notizen"] == "Modell B starten:\n  server --modell b"
+    (heim / "mc" / "hilfe.txt").write_text("x" * 50_000)
+    assert len(web("/api/hilfe", keks=keks)[1]["notizen"]) == 20_000
+
+
+def test_modellabfrage_geht_nur_an_den_eingestellten_server():
+    fremd, fremde_adresse, beim_fremden = _modell_server((200, {}, b'{"data": [{"id": "falle"}]}'))
+    leitet, adresse, gesehen = _modell_server((302, {"Location": fremde_adresse + "/models"}, b""))
+    assert mc_web.frage_modelle(adresse, "geheim") == ([], "Der Server antwortet mit Fehler 302.")
+    assert gesehen == [("/v1/models", "Bearer geheim")] and beim_fremden == []
+    for keine in ("", "file:///etc/passwd", "ftp://127.0.0.1/x", "127.0.0.1:1234/v1", "http://"):
+        assert mc_web.frage_modelle(keine, "geheim") == ([], "Der Endpunkt ist keine http-Adresse."), keine
+    kaputt, adresse, _ = _modell_server((200, {}, b"<html>kein json</html>"))
+    assert mc_web.frage_modelle(adresse) == ([], "Der Server antwortet nicht.")
+    verboten, adresse, _ = _modell_server((401, {}, b"{}"))
+    assert mc_web.frage_modelle(adresse) == ([], "Der Server antwortet mit Fehler 401.")
+    for s in (fremd, leitet, kaputt, verboten):
+        s.shutdown()
