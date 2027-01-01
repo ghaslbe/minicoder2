@@ -66,6 +66,14 @@ das Spiel umbaut, hat nichts gemessen.
    Punkte und Zustand wieder; nichts laeuft doppelt schnell, weil eine alte
    Schleife weiterlaeuft. Miss den Weg je Sekunde nach einem Neustart erneut.
 
+9. NICHTS IST VERBAUT. Nach jeder Aenderung an Welten, Bausteinen oder der
+   Kollision laeufst du durch JEDE Welt, auch durch die alten: mehrere Zuege
+   nach rechts, abwechselnd mit und ohne Sprung, mit "watch" auf x. Bleibt x
+   ueber einen ganzen Zug stehen, obwohl die Taste gehalten wird, steht dort
+   eine Wand, die man nicht sieht, oder eine Stufe, die man nicht schafft.
+   Nimm von der Stelle ein Bild und behebe sie. Ein neues Bauteil (Wasser,
+   Wolke, Feder) probierst du an JEDER Stelle aus, an der du es eingesetzt hast.
+
 ABLAUF: Zustand lesbar machen -> je Welt anspielen und Ereignisse ansehen ->
 Bildrate vergleichen -> Befunde in MC-NOTIZEN.md als Tabelle (Welt, Zug, was
 gemessen, in Ordnung ja/nein) -> beheben -> DIESELBEN Zuege erneut messen.
