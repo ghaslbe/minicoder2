@@ -5563,6 +5563,46 @@ def _fremde_seite(r, url, foto, gespeichert, schritte):
     return not r.get("schritt_fehler"), "\n".join(zeilen)
 
 
+# Bildkritik: wer etwas gebaut hat, beurteilt sein eigenes Bild zu milde. Dasselbe
+# Modell nennt die Schwaechen aber genau, wenn es NUR das Bild bekommt und streng
+# gefragt wird (gemessen mit Muse Glimmer: als Erbauer "alles behoben", frisch
+# gefragt acht zutreffende Stellen). Deshalb eine eigene Anfrage ohne Verlauf.
+KRITIK_SYSTEM = ("You are a strict art director reviewing ONE screenshot. You judge only what is visible in the "
+                 "picture. You do not know the code, you do not praise and you give no coding advice. Reply in German.")
+KRITIK_FRAGE = ("This is a screenshot of: {was}\n\nName the up to EIGHT spots that look most unfinished, cheap, "
+                "broken or hard to read, the worst first. One line per spot: WHERE in the picture (for example "
+                "centre right), WHAT exactly is visible there, and HOW it should look instead. Nothing general. "
+                "If the picture really looks finished, say so in one line instead of inventing faults.")
+KRITIK_MAX = 300       # Zeichen fuer die Beschreibung, was das Bild zeigt
+# Ein Bild zu beurteilen kostet ein nachdenkendes Modell mehrere tausend Token,
+# bevor die erste Zeile kommt (gemessen 2700 bis 4600). Mit dem ueblichen Limit
+# brach die Antwort mitten im Nachdenken ab, und die Bitte um Fortsetzung
+# brachte Gedankenreste statt einer Liste. Deshalb EINE Anfrage mit eigenem Platz.
+KRITIK_TOKENS = 12000
+
+
+def _bildkritik(bild, was):
+    """Fragt das Modell in einer eigenen Anfrage, die nur dieses Bild sieht.
+    Gibt den Text der Kritik zurueck ('' wenn nichts Brauchbares kam)."""
+    global _MAX_TOKENS_RAISED
+    print(f"{C.CYAN}» Bildkritik{C.RESET} (eigene Anfrage, sieht nur das Bild): {was[:100]}")
+    msgs = [{"role": "system", "content": KRITIK_SYSTEM},
+            {"role": "user", "content": KRITIK_FRAGE.format(was=was), "_bilder": [bild]}]
+    vorher = _MAX_TOKENS_RAISED
+    if MAX_TOKENS_PER_CALL > 0:
+        _MAX_TOKENS_RAISED = max(_max_tokens(), KRITIK_TOKENS)
+    try:
+        text, grund = _chat_once_retry(msgs, CURRENT_MODEL)
+    except CtxOverflowError:
+        return ""
+    finally:
+        _MAX_TOKENS_RAISED = vorher
+    text = text.strip() if isinstance(text, str) else ""
+    if grund == "length":       # abgeschnitten: nur ganze Zeilen behalten
+        text = text[:text.rfind("\n") + 1].strip()
+    return text
+
+
 def do_browser_check(args):
     """Laedt eine LOKALE Seite in einem Headless-Browser und meldet, was curl
     nicht sieht: JavaScript-Fehler (mit Quellzeile), nicht geladene Dateien,
@@ -5607,6 +5647,11 @@ def do_browser_check(args):
     falsch = _pruefe_schritte(schritte)
     if falsch:
         return False, "FEHLER: " + falsch
+    kritik = args.get("critique") or ""
+    if not isinstance(kritik, str) or len(kritik) > KRITIK_MAX:
+        return False, (f'FEHLER: "critique" ist ein kurzer Satz (hoechstens {KRITIK_MAX} Zeichen), der sagt, was das '
+                       'Bild zeigt, z.B. "Level 2 eines Jump-and-Run, Herbstwald".')
+    kritik = kritik.strip()
     browser = _find_browser()
     if not browser:
         UI_DIRTY, UI_BEDIENT = False, None  # ohne Browser kann der Check nicht verlangt werden
@@ -5694,6 +5739,14 @@ def do_browser_check(args):
             zeilen.append("Das Bild liegt bei. Sieh es dir an wie ein Nutzer: Ist etwas abgeschnitten, "
                           "ueberlappt, gequetscht, falsch beschriftet, schlecht lesbar oder leer, das "
                           "Inhalt haben sollte? Was an deiner Arbeit liegt, behebe.")
+            if kritik:
+                urteil = _bildkritik(NEUE_BILDER[-1], kritik)
+                zeilen.append("BILDKRITIK (eigene Anfrage, die nur dieses Bild gesehen hat, nicht deinen Code):\n"
+                              + (urteil or "(keine Antwort erhalten)") + "\nNimm die Punkte ernst, die im Bild "
+                              "stimmen, behebe sie und lass danach erneut urteilen. Was an der Aufgabe vorbeigeht, "
+                              "lass weg.")
+        elif kritik:
+            zeilen.append('Hinweis: "critique" braucht ein Modell, das Bilder lesen kann; es gab keine Bildkritik.')
     if befunde:
         zeilen.append("Die Seite ist so nicht in Ordnung. Behebe die Befunde und fuehre "
                       "browser_check erneut aus.")
@@ -5768,8 +5821,9 @@ NATIVE_TOOLS = [
                  "label or CSS selector. press takes a key in text (Enter, Escape, Control+K); "
                  "hold keeps the keys in text down for seconds (games: ArrowRight+Space); "
                  "wait waits for text to appear. save = new .png file in the project that keeps "
-                 "the screenshot.",
-                 {"url": _STR, "path": _STR, "save": _STR, "steps": {"type": "array", "maxItems": 20, "items": {
+                 "the screenshot. critique = one sentence saying what the screen shows; a second "
+                 "reviewer that sees only the screenshot then lists its weakest spots.",
+                 {"url": _STR, "path": _STR, "save": _STR, "critique": _STR, "steps": {"type": "array", "maxItems": 20, "items": {
                      "type": "object", "properties": {
                          "do": {"type": "string", "enum": list(_SCHRITT_ARTEN)},
                          "target": _STR, "text": _STR,
@@ -5936,7 +5990,7 @@ Available actions (field "action"):
   grep        -> {"action":"grep","pattern":"<text or regex>"}  (searches file CONTENTS, returns file:line)
   ask         -> {"action":"ask","question":"<question for the user>","options":["<suggested answer>","<other answer>"]}
   run         -> {"action":"run","command":"<shell command>"}  (optional: "background":true for long-running processes like dev servers, "timeout":<sec, max 300>)
-  browser_check -> {"action":"browser_check","url":"http://127.0.0.1:<port>/"}  (loads a LOCAL page in a headless browser: console errors with source line + the text visible after JavaScript ran; alternatively "path":"<html file>"; optional "steps":[{"do":"click|type|select|press|hold|wait","target":"<visible label or CSS selector>","text":"<text or key>"}] operate the page like a user first; hold keeps keys down, e.g. {"do":"hold","text":"ArrowRight+Space","seconds":2}, for games)
+  browser_check -> {"action":"browser_check","url":"http://127.0.0.1:<port>/"}  (loads a LOCAL page in a headless browser: console errors with source line + the text visible after JavaScript ran; alternatively "path":"<html file>"; optional "steps":[{"do":"click|type|select|press|hold|wait","target":"<visible label or CSS selector>","text":"<text or key>"}] operate the page like a user first; hold keeps keys down, e.g. {"do":"hold","text":"ArrowRight+Space","seconds":2}, for games; optional "critique":"<one sentence: what this screen shows>" lets a second reviewer, who sees only the screenshot, list its weakest spots)
   finish      -> {"action":"finish","summary":"<short summary>","assumptions":["<decision you made for the user>"]}
 
 Do NOT use <tool_call> tags, XML-style function calls (e.g. <function=...>),
@@ -6150,7 +6204,9 @@ your work after the last change (at least one run with exit=0):
      "target":"Save"},{"do":"wait","text":"Ada"}]. Try adding, changing AND
      deleting if the page offers them. A game or drawing surface is played the
      same way: {"do":"hold","text":"ArrowRight+Space","seconds":2} keeps keys
-     down. 3D (WebGL) is shown too, so judge the picture you get back.
+     down. 3D (WebGL) is shown too, so judge the picture you get back. When
+     looks matter, add "critique":"<what the screen shows>": a reviewer who
+     sees only the picture names what still looks unfinished.
   5. TAKE error messages SERIOUSLY and fix them, then check again.
 Background processes are terminated automatically at the end. Don't rely on
 your memory of what a library 'should have' — check it for real (e.g.

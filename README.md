@@ -440,7 +440,17 @@ python3 mc.py --check --plan --max-steps 60 "Erstelle ... und pruefe es wirklich
   ist die sichtbare Beschriftung oder ein CSS-Selektor. `hold` hält Tasten eine
   Zeit lang gedrückt (`{"do":"hold","text":"ArrowRight+Space","seconds":2}`,
   höchstens 10 s): so kann das Modell ein Spiel wirklich spielen, denn dort zählt,
-  ob eine Taste unten ist. Auch 3D-Seiten (WebGL, z.B. three.js) werden gezeichnet. Verdeckte, gesperrte oder
+  ob eine Taste unten ist. Auch 3D-Seiten (WebGL, z.B. three.js) werden gezeichnet.
+
+  **Bildkritik mit frischem Blick:** Mit `"critique":"<ein Satz, was das Bild
+  zeigt>"` stellt `browser_check` eine zweite, eigene Anfrage an das Modell, die
+  nur das Bildschirmfoto sieht, nicht den Verlauf und nicht den Code, und streng
+  bis zu acht schwache Stellen nennt (wo, was, wie es aussehen sollte). Der
+  Anlass: Wer etwas gebaut hat, beurteilt sein eigenes Bild zu milde.
+  `Muse-Glimmer-1.5-30B` meldete als Erbauer eines Spiels alle Schwächen als
+  behoben; frisch und nur mit dem Bild gefragt, nannte dasselbe Modell die
+  einfarbige Fläche mit harter Kante, Bäume aus glatten Kegeln ohne Stamm und
+  Münzen ohne Glanz. Verdeckte, gesperrte oder
   fehlende Elemente werden mit Grund gemeldet. Versteht das Modell Bilder, bekommt
   es das Bildschirmfoto dazu (erkannt über die Modell-Angaben des Servers;
   `MC_VISION=1`/`0` erzwingt es bzw. schaltet es ab).

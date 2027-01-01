@@ -2778,6 +2778,49 @@ def test_browser_check_haelt_tasten_und_zeigt_webgl():
     assert 'hold "ArrowRight+Space" 1.5 s: ok' in msg
 
 
+@pytest.mark.skipif(not mc._find_browser(), reason="kein Chromium-artiger Browser installiert")
+def test_browser_check_bildkritik_fragt_frisch_und_nur_mit_dem_bild(monkeypatch):
+    # Der Erbauer winkt sein eigenes Bild durch; gefragt wird deshalb OHNE Verlauf.
+    with open("spiel.html", "w", encoding="utf-8") as f:
+        f.write(_SPIELSEITE)
+    gefragt = []
+    grenzen, antwort = [], ["1. Mitte: nackter Quader. Sollte: Textur.", "stop"]
+
+    def einmal(msgs, model):
+        gefragt.append(msgs)
+        grenzen.append(mc._max_tokens())
+        return tuple(antwort)
+    monkeypatch.setattr(mc, "_chat_once_retry", einmal)
+    monkeypatch.setattr(mc, "chat_stream", lambda *a: pytest.fail("die Kritik darf nicht um Fortsetzung bitten"))
+    monkeypatch.setattr(mc, "_model_sees", lambda m: True)
+    mc.NEUE_BILDER.clear()
+    ok, msg = mc.do_browser_check({"path": "spiel.html", "critique": "Testseite eines Spiels"})
+    assert ok and "BILDKRITIK" in msg and "nackter Quader" in msg, msg
+    (system, frage), = gefragt
+    assert system["role"] == "system" and "strict art director" in system["content"]
+    assert "Testseite eines Spiels" in frage["content"] and frage["_bilder"] == mc.NEUE_BILDER and len(mc.NEUE_BILDER) == 1
+    # eigener Platz nur fuer diese eine Anfrage; danach gilt wieder das uebliche Limit
+    assert grenzen == [mc.KRITIK_TOKENS] and mc._max_tokens() == mc.MAX_TOKENS_PER_CALL < mc.KRITIK_TOKENS
+    # abgeschnitten: nur ganze Zeilen kommen an, und ein halber Anfang ist keine Kritik
+    antwort[:] = ["1. Links: Kegel ohne Stamm.\n2. Mitte: halbe Zei", "length"]
+    msg = mc.do_browser_check({"path": "spiel.html", "critique": "Testseite"})[1]
+    assert "Kegel ohne Stamm." in msg and "halbe Zei" not in msg
+    antwort[:] = ["Ich denke noch na", "length"]
+    assert "(keine Antwort erhalten)" in mc.do_browser_check({"path": "spiel.html", "critique": "Testseite"})[1]
+    antwort[:] = ["1. Mitte: nackter Quader. Sollte: Textur.", "stop"]
+    del gefragt[1:]
+    # ohne "critique" keine zweite Anfrage; ohne Bildfaehigkeit ein Hinweis statt einer Anfrage
+    mc.NEUE_BILDER.clear()
+    assert "BILDKRITIK" not in mc.do_browser_check({"path": "spiel.html"})[1] and len(gefragt) == 1
+    monkeypatch.setattr(mc, "_model_sees", lambda m: False)
+    ok, msg = mc.do_browser_check({"path": "spiel.html", "critique": "Testseite"})
+    assert ok and "braucht ein Modell, das Bilder lesen kann" in msg and len(gefragt) == 1
+    for falsch in (True, "x" * 301):
+        ok, msg = mc.do_browser_check({"path": "spiel.html", "critique": falsch})
+        assert not ok and '"critique" ist ein kurzer Satz' in msg
+    assert "critique" in mc.system_prompt(True)
+
+
 def test_hold_schritt_wird_geprueft():
     for schritt, grund in (({"do": "hold", "text": "Quatsch"}, 'kennt die Taste "Quatsch" nicht'),
                            ({"do": "hold"}, "braucht in \"text\" die Tasten"),

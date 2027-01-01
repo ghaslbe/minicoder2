@@ -12,7 +12,9 @@ aussehen, dass man es gern herzeigt.
 1. ERST ANSEHEN, DANN AENDERN. Du beurteilst Bilder, nicht Code. Starte das
    Spiel und spiele es mit browser_check wirklich an: Startknopf klicken, dann
    {"do":"hold","text":"ArrowRight","seconds":3} (Tasten halten) und das
-   Bildschirmfoto ansehen. Mach das fuer jede Welt oder Szene. Schreibe danach
+   Bildschirmfoto ansehen. Mach das fuer jede Welt oder Szene, und gib dabei
+   "critique":"<ein Satz, was das Bild zeigt>" mit: dann urteilt ein zweiter
+   Blick, der nur das Bild kennt und strenger ist als du selbst. Schreibe danach
    in MC-NOTIZEN.md die FUENF schwaechsten Stellen des Bildes auf, ehrlich und
    konkret ("Plattformen sind nackte braune Quader", "Figur hat lila Rand",
    "Himmel und Boden passen farblich nicht"). Diese Liste arbeitest du ab.
@@ -69,6 +71,6 @@ Platzhalter zu zeichnen.
 
 ABLAUF: ansehen -> Liste -> eine Gruppe von Punkten umsetzen -> WIEDER ansehen
 und gegen die Liste pruefen -> naechste Gruppe. Mindestens drei solche
-Durchgaenge. Hoere nicht auf, weil der Code fertig ist, sondern erst, wenn das
-Bildschirmfoto jeder Welt die fuenf Schwaechen nicht mehr zeigt. Nenne im
+Durchgaenge, jeder mit "critique". Hoere nicht auf, weil der Code fertig ist,
+sondern erst, wenn die Bildkritik jeder Welt keine groben Stellen mehr nennt. Nenne im
 finish, was vorher schwach war und was jetzt anders ist.
