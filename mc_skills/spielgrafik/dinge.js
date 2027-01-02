@@ -120,15 +120,18 @@ export function fahne(THREE, o = {}) {
   return g;
 }
 
-/** Plattform: statt eines glatten Kastens eine kleine Insel.
- *  1. Der Rumpf wird nach unten schmaler und ist geknittert (Fels oder Erde), die Unterseite dunkel.
- *  2. Obenauf liegt eine eigene Decke (Gras, Schnee, Laub), die ein Stueck uebersteht.
- *  3. An der Vorderkante haengen ungleich lange Zotteln herab: die Kante ist keine gerade Linie mehr.
- *  4. deckeBild / rumpfBild: geladene Texturen (kachelbar); sie werden nach der Groesse wiederholt.
- *  Die begehbare Flaeche bleibt exakt breite x tiefe, ihre Oberkante liegt bei y = 0. */
+/** Plattform: statt eines glatten Kastens ein Stueck Land.
+ *  1. Die Vorderseite steht fast senkrecht, damit die Sonne sie trifft; nur die Enden und der Boden laufen etwas ein.
+ *     (Laeuft sie stark nach unten weg, bekommt sie kein Licht und wird ein schwarzer Zackenrand.)
+ *  2. Erdschichten: helle und dunkle Baender, nach unten dunkler, aber nirgends schwarz.
+ *  3. In der Erde stecken Steine, unten haengen Wurzeln heraus.
+ *  4. Obenauf liegt eine eigene Decke (Gras, Schnee, Laub), die uebersteht und vorn in ungleich langen, runden Lappen herabhaengt.
+ *  5. deckeBild / rumpfBild: geladene Texturen (kachelbar); sie werden nach der Groesse wiederholt.
+ *  Die begehbare Flaeche bleibt exakt breite x tiefe, ihre Oberkante liegt bei y = 0. Steine und Wurzeln sind
+ *  Instanzen: auch eine sehr breite Plattform braucht nur fuenf Zeichenaufrufe. steine / wurzeln = false laesst sie weg. */
 export function plattform(THREE, o = {}) {
-  const { breite = 4, hoehe = 1.1, tiefe = 2, seed = 1, decke = 0x5fbf4a, rumpf = 0x8a5a33, deckeBild = null, rumpfBild = null, zotteln = true } = o;
-  const r = zufall(seed), g = new THREE.Group(), dick = Math.min(0.22, hoehe * 0.3);
+  const { breite = 4, hoehe = 1.1, tiefe = 2, seed = 1, decke = 0x5fbf4a, rumpf = 0x8a5a33, stein = null, deckeBild = null, rumpfBild = null, zotteln = true, steine = true, wurzeln = true } = o;
+  const r = zufall(seed), g = new THREE.Group(), dick = Math.min(0.22, hoehe * 0.3), tief = hoehe - dick, halb = tief / 2;
   const kachel = (bild, bx, by) => {
     if (!bild) return null;
     const t = bild.clone();
@@ -137,34 +140,92 @@ export function plattform(THREE, o = {}) {
     t.needsUpdate = true;
     return t;
   };
-  const geo = new THREE.BoxGeometry(breite, hoehe - dick, tiefe, Math.max(2, Math.round(breite * 1.5)), 3, 2);
-  const p = geo.attributes.position, halb = (hoehe - dick) / 2;
-  for (let i = 0; i < p.count; i++) {                                           // nach unten schmaler
-    const k = (halb - p.getY(i)) / (hoehe - dick);
-    p.setX(i, p.getX(i) * (1 - k * 0.22));
-    p.setZ(i, p.getZ(i) * (1 - k * 0.3));
+  const geo = new THREE.BoxGeometry(breite, tief, tiefe, Math.min(60, Math.max(3, Math.round(breite * 2))), Math.min(8, Math.max(3, Math.round(tief * 4))), 2);
+  const p = geo.attributes.position, ein = Math.min(0.35, breite * 0.08);
+  for (let i = 0; i < p.count; i++) {
+    const k = (halb - p.getY(i)) / tief, x = p.getX(i);
+    p.setX(i, x - Math.sign(x) * ein * k * k * Math.pow(Math.abs(x) / (breite / 2), 6));      // nur die Enden runden
+    p.setZ(i, p.getZ(i) * (1 - k * k * 0.1));
   }
-  knittern(THREE, geo, Math.min(0.07, hoehe * 0.06), seed * 17);
-  for (let i = 0; i < p.count; i++) if (p.getY(i) > halb - 0.02) p.setY(i, halb);   // Oberseite bleibt eben
+  knittern(THREE, geo, Math.min(0.06, tief * 0.07), seed * 17);
+  for (let i = 0; i < p.count; i++) if (p.getY(i) > halb - Math.min(0.08, tief * 0.08)) p.setY(i, halb);   // Oberseite bleibt eben
   geo.computeVertexNormals();
-  const erde = new THREE.Color(rumpfBild ? 0xffffff : rumpf);
-  faerbe(THREE, geo, (ort, richtung) => richtung.y < -0.5 ? erde.clone().multiplyScalar(0.4)
-    : misch(THREE, erde.clone().multiplyScalar(0.55), erde, (ort.y + halb) / (hoehe - dick) + 0.15));
-  const koerper = new THREE.Mesh(geo, stoff(THREE, 0, true, { map: kachel(rumpfBild, breite, hoehe) }));
+  const erde = new THREE.Color(rumpfBild ? 0xffffff : rumpf), grund = new THREE.Color(rumpf);
+  faerbe(THREE, geo, (ort, richtung) => {
+    if (richtung.y < -0.7) return erde.clone().multiplyScalar(0.6);
+    const hoch = (ort.y + halb) / tief, band = Math.sin(hoch * tief * 9 + Math.sin(ort.x * 0.9 + seed) * 0.9) > 0.25 ? 1.12 : 0.92;
+    return erde.clone().multiplyScalar((0.72 + 0.28 * hoch) * band);
+  });
+  // ein Hauch Eigenlicht in der Erdfarbe: die Schattenseite bleibt Erde und wird kein schwarzes Loch
+  const koerper = new THREE.Mesh(geo, stoff(THREE, 0, true, { map: kachel(rumpfBild, breite, hoehe), emissive: grund, emissiveIntensity: 0.22 }));
   koerper.position.y = -dick - halb;
   const oben = new THREE.Mesh(new THREE.BoxGeometry(breite + 0.12, dick, tiefe + 0.12),
     stoff(THREE, deckeBild ? 0xffffff : decke, false, { map: kachel(deckeBild, breite, tiefe), flatShading: false }));
   oben.position.y = -dick / 2;
+  koerper.castShadow = koerper.receiveShadow = oben.castShadow = oben.receiveShadow = true;
   g.add(koerper, oben);
-  if (zotteln) {
-    const farbe = new THREE.Color(decke), n = Math.round(breite * 3.2);
-    for (let i = 0; i < n; i++) {
-      const lang = dick * (0.9 + r() * 1.5), zipfel = new THREE.Mesh(new THREE.ConeGeometry(breite / n * 0.62, lang, 4),
-        stoff(THREE, farbe.clone().offsetHSL(0, 0, (r() - 0.5) * 0.1)));
-      zipfel.rotation.x = Math.PI;                                               // Spitze nach unten
-      zipfel.position.set((i + 0.5) / n * breite - breite / 2, -dick * 0.6 - lang / 2, tiefe / 2 + 0.05);
-      g.add(zipfel);
+  const lage = new THREE.Object3D(), ton = new THREE.Color();
+  const viele = (form, anzahl, eigen, setze) => {                                // viele gleiche Teile, ein Zeichenaufruf
+    if (anzahl < 1) return;
+    const m = new THREE.InstancedMesh(form, stoff(THREE, 0xffffff, false, eigen), anzahl);
+    for (let i = 0; i < anzahl; i++) {
+      lage.position.set(0, 0, 0); lage.rotation.set(0, 0, 0); lage.scale.set(1, 1, 1);
+      setze(i, lage, ton);
+      lage.updateMatrix();
+      m.setMatrixAt(i, lage.matrix);
+      m.setColorAt(i, ton);
     }
+    m.receiveShadow = true;
+    m.computeBoundingSphere?.();
+    g.add(m);
+  };
+  if (zotteln) {
+    // ein Stueck Stoff aus EINER Form: oben buendig, unten ungleich lange runde Lappen. Es teilt sich den Stoff mit der
+    // Decke, auch ein spaeter geladenes Bild erscheint also auf beiden.
+    const b = breite + 0.12, links = -b / 2, form = new THREE.Shape(), rand = dick * 0.75;
+    form.moveTo(links, 0);
+    form.lineTo(links, -rand);
+    for (let x = links; x < b / 2 - 0.001;) {
+      let weit = 0.16 + r() * 0.34;
+      if (b / 2 - x - weit < 0.16) weit = b / 2 - x;
+      const lang = rand + dick * (0.35 + r() * r() * 1.9);
+      form.bezierCurveTo(x + weit * 0.08, -lang * 1.12, x + weit * 0.92, -lang * 1.12, x + weit, -rand);
+      x += weit;
+    }
+    form.lineTo(b / 2, 0);
+    const saum = new THREE.ExtrudeGeometry(form, { depth: 0.05, curveSegments: 5, bevelEnabled: true, bevelSize: 0.015, bevelThickness: 0.02, bevelSegments: 1 });
+    const ort = saum.attributes.position, uv = saum.attributes.uv;
+    for (let i = 0; i < ort.count; i++) uv.setXY(i, ort.getX(i) / b + 0.5, ort.getY(i) / tiefe);
+    const m = new THREE.Mesh(saum, oben.material);
+    m.position.set(0, -0.02, tiefe / 2 + 0.06);
+    m.castShadow = m.receiveShadow = true;
+    g.add(m);
+  }
+  const farbeStein = stein === null ? grund.clone().lerp(new THREE.Color(0xa39a8c), 0.38) : new THREE.Color(stein);
+  if (steine && tief > 0.35) {
+    viele(new THREE.IcosahedronGeometry(1, 1), Math.round(breite * Math.min(1.6, tief)), {}, (i, l, t) => {
+      const gr = Math.min(0.15, tief * 0.15) * (0.4 + r() * r() * 1.1);
+      l.position.set((r() - 0.5) * (breite - 0.5), -dick * 1.9 - gr - r() * Math.max(0, tief - dick - gr * 2.6), tiefe / 2 - gr * 0.35 - 0.04);
+      l.rotation.set(0, r() * 3, (r() - 0.5) * 0.7);
+      l.scale.set(gr * 1.5, gr, gr * 1.1);
+      t.copy(farbeStein).offsetHSL(0, 0, (r() - 0.5) * 0.12);
+    });
+  }
+  if (wurzeln) {
+    const bogen = new THREE.CatmullRomCurve3([[0, 0.1, 0], [0.05, -0.25, 0.03], [-0.06, -0.6, 0], [0.04, -1, 0.05]].map((q) => new THREE.Vector3(...q)));
+    const form = new THREE.TubeGeometry(bogen, 8, 0.05, 5), fp = form.attributes.position;
+    for (let i = 0; i < fp.count; i++) {                                         // zur Spitze hin duenner
+      const k = Math.min(1, Math.max(0, -fp.getY(i))), m = bogen.getPoint(Math.min(1, k));
+      fp.setX(i, m.x + (fp.getX(i) - m.x) * (1 - k * 0.8)); fp.setZ(i, m.z + (fp.getZ(i) - m.z) * (1 - k * 0.8));
+    }
+    form.computeVertexNormals();
+    viele(form, Math.round(breite * 0.9), { flatShading: false }, (i, l, t) => {
+      const lang = Math.min(0.5, 0.15 + tief * 0.3) * (0.5 + r() * 0.8);
+      l.position.set((r() - 0.5) * (breite - ein * 3 - 0.2), -hoehe + 0.04, tiefe * (0.1 + r() * 0.3));
+      l.rotation.y = r() * 6;
+      l.scale.set(0.8, lang, 0.8);
+      t.copy(grund).offsetHSL(0.01, -0.05, 0.06 + r() * 0.08);
+    });
   }
   return g;
 }

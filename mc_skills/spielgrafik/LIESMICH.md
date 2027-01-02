@@ -6,7 +6,7 @@ Ein Kegel ist kein Baum und eine gelbe Scheibe keine Muenze. Der Unterschied
 sind immer dieselben acht Handgriffe. Pruefe jedes Ding im Spiel daran:
 
 1. **Mehrere Teile statt einem.** Baum = Stamm + vier bis sechs Stufen. Muenze =
-   Scheibe + Rand + Zeichen. Plattform = Rumpf + Decke + Zotteln. Ein einzelner
+   Scheibe + Rand + Zeichen. Plattform = Rumpf + Decke + Lappen + Steine + Wurzeln. Ein einzelner
    Grundkoerper ist fast immer zu wenig.
 2. **Der Umriss ist nicht glatt.** Gezackter Rand, Ueberstand, Ausbuchtung. Der
    Umriss wird zuerst gesehen; ist er ein Dreieck oder Rechteck, sieht das Ding

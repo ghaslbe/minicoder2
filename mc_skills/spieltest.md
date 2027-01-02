@@ -74,6 +74,33 @@ das Spiel umbaut, hat nichts gemessen.
    Nimm von der Stelle ein Bild und behebe sie. Ein neues Bauteil (Wasser,
    Wolke, Feder) probierst du an JEDER Stelle aus, an der du es eingesetzt hast.
 
+10. EIN TESTSPIELER KOMMT BIS INS ZIEL. Feste Tastenfolgen kommen nie bis ans
+   Ende einer Welt. Baue deshalb EINMAL einen Autopiloten ins Spiel, der nur
+   mit einer Adresse wie ?welt=2&auto=1&bot=1 laeuft (das ist ein Messgeraet
+   und die einzige Ausnahme von "nichts Neues einbauen").
+   - Er ist ein ehrlicher Spieler: er setzt nur dieselben Tasten wie ein Mensch
+     (links, rechts, rennen, springen). Er aendert weder Position noch Leben,
+     Trefferbereiche, Gegner oder Tempo. Sonst beweist er nichts.
+   - In jedem Spielschritt schaut er ein Stueck voraus: Luecke oder Gefahr vor
+     den Fuessen -> Anlauf und Sprung; Stufe -> Sprung; Gegner naht ->
+     draufspringen, ueberspringen oder warten; bewegte Plattform -> warten, bis
+     sie da ist. Kommt er 2 Sekunden nicht voran, geht er zurueck und nimmt
+     Anlauf. Hat die Welt einen Endgegner, weicht er aus und greift an.
+   - Nimm in den Spielstand auf, woran ein Ende erkannt wird (zustand) und was
+     zuletzt ein Leben gekostet hat (ursache, z.B. "frosch", "luecke"); das
+     Wichtigste zuerst: leben, zustand, ursache, punkte, x, y.
+   - Ein Durchlauf ist EIN Schritt: {"do":"wait","until":"<Ausdruck: Ziel
+     erreicht oder Game Over>","seconds":120} mit "watch". Du bekommst alle
+     paar Sekunden den Stand und ein Foto vom Ende.
+   - Kommt er nicht ins Ziel, sieh dir die Stelle im Bild an und entscheide
+     ehrlich: ist die WELT dort zu schwer oder kaputt, oder ist der BOT dort zu
+     dumm? Rechne nach, ob der Sprung mit Tempo und Sprunghoehe ueberhaupt
+     geht. Aendere die Welt nur, wenn sie schuld ist, und schreibe auf, warum.
+   - Ergebnis ist eine Tabelle: Welt, Ziel erreicht, Sekunden, verlorene Leben
+     und wo (x, ursache). Verliert er an derselben Stelle immer wieder ein
+     Leben, ist sie fuer Menschen zu schwer: entschaerfe sie. Danach pruefst du
+     an EINER Welt, was nach dem Ziel kommt: Abrechnung, naechste Welt, Karte.
+
 ABLAUF: Zustand lesbar machen -> je Welt anspielen und Ereignisse ansehen ->
 Bildrate vergleichen -> Befunde in MC-NOTIZEN.md als Tabelle (Welt, Zug, was
 gemessen, in Ordnung ja/nein) -> beheben -> DIESELBEN Zuege erneut messen.

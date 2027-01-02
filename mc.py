@@ -44,6 +44,7 @@ import unicodedata
 import tempfile
 import json
 import os
+import random
 import re
 import shutil
 import shlex
@@ -5329,6 +5330,8 @@ _SCHRITT_ARTEN = ("click", "type", "select", "press", "hold", "wait")
 _HALTE_TASTEN = {"shift": ("Shift", "ShiftLeft", 16), "control": ("Control", "ControlLeft", 17),
                  "ctrl": ("Control", "ControlLeft", 17), "alt": ("Alt", "AltLeft", 18), "space": (" ", "Space", 32)}
 HALTEN_MAX = 10.0      # Sekunden je hold-Schritt
+WARTEN_MAX = 180.0     # Sekunden je wait-Schritt: so lange darf ein ganzer Durchlauf dauern
+WARTEN_GESAMT = 300.0  # Sekunden aller wait-Schritte eines Aufrufs zusammen
 
 
 def _halte_tasten(text):
@@ -5426,6 +5429,7 @@ class _Beobachter:
         self.fehler = ""           # letzte Fehlermeldung des Ausdrucks
         self.gelesen = 0
         self.letzter = None        # zuletzt gelesene Felder (None = nicht lesbar)
+        self.felder_folge = []     # Namen in der Reihenfolge des Ausdrucks
         self.felder = {}           # Name -> {"wechsel": [...], "folge": n, "stetig": bool}
         self.fotos = []            # {"t", "name", "alt", "neu", "schritt", "daten"}
         self.verlauf = []          # je Schritt eine Zeile mit dem Stand
@@ -5455,6 +5459,8 @@ class _Beobachter:
 
     def probe(self):
         felder = self._lies()
+        if felder and not self.felder_folge:
+            self.felder_folge = list(felder)
         if felder is not None and self.letzter is not None and self.start is not None:
             t = time.monotonic() - self.start
             for name, neu in felder.items():
@@ -5491,11 +5497,14 @@ class _Beobachter:
         ereignisse = sorted((t, name, alt, neu, schritt) for name, f in self.felder.items() if not f["stetig"]
                             for t, alt, neu, schritt in f["wechsel"])
         echte = [x for x in self.fotos if x["daten"] and not self.felder[x["name"]]["stetig"]]
+        # Die Reihenfolge der Felder im Ausdruck sagt, was wichtig ist ({leben, punkte, x, y}):
+        # eine Hoehe, die beim Laufen ab und zu wechselt, soll kein verlorenes Leben verdraengen.
+        rang = {name: nr for nr, name in enumerate(self.felder_folge)}
 
         def steigt(x):
             zahl = lambda v: isinstance(v, (int, float)) and not isinstance(v, bool)
             return zahl(x["alt"]) and zahl(x["neu"]) and x["neu"] > x["alt"]
-        fotos = sorted(sorted(echte, key=lambda x: (steigt(x), x["t"]))[:MOMENT_FOTOS], key=lambda x: x["t"])
+        fotos = sorted(sorted(echte, key=lambda x: (steigt(x), rang.get(x["name"], 99), x["t"]))[:MOMENT_FOTOS], key=lambda x: x["t"])
         return ereignisse, fotos
 
 
@@ -5511,6 +5520,36 @@ def _pump(cdp, sekunden):
         b.probe()
 
 
+def _warte_bis(cdp, bedingung, sekunden):
+    """Wartet, bis der JavaScript-Ausdruck in der Seite wahr wird ("until").
+    Gibt '' oder den Grund zurueck. Mit "watch" steht dazwischen immer wieder
+    der Stand im Verlauf: bleibt ein Testspieler haengen, sieht man wo."""
+    js = _BEOBACHTE_JS % ("(() => { const b = (" + bedingung + "\n); return !!(typeof b === 'function' ? b() : b); })()")
+    b = getattr(cdp, "beobachter", None)
+    anfang = time.monotonic()
+    abstand = max(5.0, sekunden / 12)
+    naechster, fehler = anfang + abstand, ""
+    while True:
+        antwort = cdp.call("Runtime.evaluate", {"expression": js, "returnByValue": True})
+        if antwort.get("exceptionDetails"):
+            details = antwort["exceptionDetails"]
+            return '"until" ist kein gueltiger Ausdruck: ' + str(
+                (details.get("exception") or {}).get("description") or details.get("text") or "").split("\n")[0][:200]
+        wert = json.loads((antwort.get("result") or {}).get("value") or "null")
+        if wert is True:
+            return ""
+        fehler = str(wert["__mc_fehler"])[:200] if isinstance(wert, dict) else ""
+        jetzt = time.monotonic()
+        if jetzt - anfang >= sekunden:
+            return (f'"until" ist nach {sekunden:g} s nicht eingetreten: {bedingung[:120]}'
+                    + (f" (zuletzt nicht lesbar: {fehler})" if fehler else "")
+                    + (f"; Stand: {_kurz_stand(b.letzter)}" if b else ""))
+        if b and jetzt >= naechster:
+            b.verlauf.append(f"   nach {jetzt - anfang:.0f} s: {_kurz_stand(b.letzter)}")
+            naechster += abstand
+        _pump(cdp, min(0.2, sekunden))
+
+
 def _browser_schritt(cdp, schritt):
     """Fuehrt EINEN Bedienschritt mit echten Maus-/Tastatur-Ereignissen aus.
     Gibt '' oder den Grund zurueck, warum er nicht ging."""
@@ -5519,14 +5558,19 @@ def _browser_schritt(cdp, schritt):
         return (antwort.get("result") or {}).get("value")
     art, ziel, text = schritt["do"], schritt.get("target") or "", schritt.get("text") or ""
     if art == "wait":
+        dauer = schritt.get("seconds")
+        if schritt.get("until"):
+            return _warte_bis(cdp, schritt["until"], float(dauer or 30))
         if not text:
-            _pump(cdp, 2.0)
+            _pump(cdp, float(dauer or 2))
             return ""
-        for _ in range(20):
+        dauer = float(dauer or 10)
+        ende = time.monotonic() + dauer
+        while time.monotonic() < ende:
             if js("document.body.innerText.toLowerCase().includes(" + json.dumps(text.lower()) + ")"):
                 return ""
             _pump(cdp, 0.5)
-        return f'Text "{text}" ist nach 10 s nicht zu sehen'
+        return f'Text "{text}" ist nach {dauer:g} s nicht zu sehen'
     if art == "hold":
         # Spiele und Zeichenflaechen fragen ab, ob eine Taste UNTEN ist: antippen reicht dort nicht.
         tasten = _halte_tasten(text or ziel)
@@ -5584,14 +5628,17 @@ def _browser_bedienen(cdp, schritte):
         b.start = time.monotonic()
     for nr, schritt in enumerate(schritte, 1):
         was = " ".join(f'"{schritt[k]}"' if k != "do" else schritt[k] for k in ("do", "target", "text") if schritt.get(k))
-        if schritt["do"] == "hold":
+        if schritt["do"] == "hold" or schritt.get("seconds"):
             was += f' {float(schritt.get("seconds") or 1):g} s'
+        if schritt.get("until"):
+            was += f' bis {schritt["until"][:60]}'
         if b:
             b.schritt, davor = nr, _kurz_stand(b.probe())
+        begonnen = time.monotonic()
         grund = _browser_schritt(cdp, schritt)
         if grund:
             return protokoll, f"Schritt {nr} ({was}) ging nicht: {grund}", None
-        protokoll.append(f"{nr}. {was}: ok")
+        protokoll.append(f"{nr}. {was}: ok" + (f" nach {time.monotonic() - begonnen:.1f} s" if schritt.get("until") else ""))
         if b and schritt["do"] == "hold":
             # Stand am ENDE des Haltens: daraus laesst sich das Tempo rechnen
             b.verlauf.append(f"{nr}. {was}: {davor} -> {_kurz_stand(b.letzter)}")
@@ -5736,11 +5783,15 @@ def _pruefe_schritte(schritte):
     """'' oder die Erklaerung, was an "steps" nicht stimmt."""
     if not isinstance(schritte, list) or len(schritte) > 20:
         return '"steps" muss eine Liste mit hoechstens 20 Schritten sein'
+    gewartet = 0
     for nr, s in enumerate(schritte, 1):
         if not isinstance(s, dict) or s.get("do") not in _SCHRITT_ARTEN:
             return f'steps[{nr}]: "do" muss eines von {", ".join(_SCHRITT_ARTEN)} sein'
-        if any(not isinstance(s.get(k, ""), str) for k in ("target", "text")):
-            return f'steps[{nr}]: "target" und "text" muessen Text sein'
+        if any(not isinstance(s.get(k, ""), str) for k in ("target", "text", "until")):
+            return f'steps[{nr}]: "target", "text" und "until" muessen Text sein'
+        if s.get("until") and (s["do"] != "wait" or len(s["until"]) > BEOBACHTE_MAX):
+            return (f'steps[{nr}]: "until" gibt es nur bei wait: ein JavaScript-Ausdruck (hoechstens {BEOBACHTE_MAX} '
+                    'Zeichen), auf den gewartet wird, z.B. "window.spielstand().zustand !== \'spiel\'"')
         if s["do"] in ("click", "type", "select") and not s.get("target"):
             return f'steps[{nr}]: {s["do"]} braucht "target" (sichtbare Beschriftung oder CSS-Selektor)'
         if s["do"] == "hold":
@@ -5752,8 +5803,15 @@ def _pruefe_schritte(schritte):
             except ValueError as e:
                 return (f'steps[{nr}]: hold kennt die Taste "{e}" nicht' if str(e) else
                         f'steps[{nr}]: hold braucht in "text" die Tasten, z.B. "ArrowRight" oder "ArrowRight+Space"')
+        elif s["do"] == "wait" and "seconds" in s:
+            dauer = s["seconds"]
+            if isinstance(dauer, bool) or not isinstance(dauer, (int, float)) or not 0 < dauer <= WARTEN_MAX:
+                return f'steps[{nr}]: "seconds" muss bei wait eine Zahl zwischen 0.1 und {WARTEN_MAX:g} sein'
+            gewartet += dauer
+            if gewartet > WARTEN_GESAMT:
+                return f'alle wait-Schritte zusammen duerfen hoechstens {WARTEN_GESAMT:g} s dauern; teile auf mehrere Aufrufe auf'
         elif "seconds" in s:
-            return f'steps[{nr}]: "seconds" gibt es nur bei hold'
+            return f'steps[{nr}]: "seconds" gibt es nur bei hold und wait'
     return ""
 
 
@@ -5800,13 +5858,35 @@ KRITIK_MAX = 300       # Zeichen fuer die Beschreibung, was das Bild zeigt
 KRITIK_TOKENS = 12000
 
 
-def _bildkritik(bild, was):
+# Vergleich ("compare"): Die Kritik an EINEM Bild findet immer acht Schwaechen und
+# sagt nicht, ob sich seit dem letzten Mal etwas getan hat. Der Vergleich ist blind:
+# wer weiss, welches Bild das neue ist, koennte das neue loben, weil es neu ist.
+# Geprueft mit Muse Glimmer an vier Paaren (gleiches Bild, kleine und grosse
+# Verbesserung, dieselbe rueckwaerts): viermal das richtige Urteil.
+VERGLEICH_FRAGE = ("You get two screenshots: picture A (first) and picture B (second). Both show: {was}\n\n"
+                   "Nobody tells you how the two are related. Look at the whole picture first, then at the details.\n"
+                   "Line 1, exactly one of: URTEIL: A   or   URTEIL: B   or   URTEIL: GLEICH\n"
+                   "A or B means: a viewer who sees each picture for three seconds would clearly call this one better "
+                   "made. GLEICH means: that viewer would hardly notice a difference, or the better and worse spots "
+                   "cancel out. Small changes that you only find by searching are GLEICH.\n"
+                   "Then up to FOUR lines: what is visibly different, WHERE, and in which picture it looks better.\n"
+                   "Then for each picture a line 'Schwach in A:' and 'Schwach in B:' with the up to three spots that "
+                   "look most unfinished there, and HOW they should look instead. Nothing general.")
+VERGLEICH_MAX_BYTES = 12_000_000
+
+
+def _bildkritik(bild, was, frueher=None):
     """Fragt das Modell in einer eigenen Anfrage, die nur dieses Bild sieht.
-    Gibt den Text der Kritik zurueck ('' wenn nichts Brauchbares kam)."""
+    Gibt den Text der Kritik zurueck ('' wenn nichts Brauchbares kam). Mit
+    frueher (ein zweites Bild) vergleicht es beide, ohne zu wissen, welches neu ist."""
     global _MAX_TOKENS_RAISED
-    print(f"{C.CYAN}» Bildkritik{C.RESET} (eigene Anfrage, sieht nur das Bild): {was[:100]}")
-    msgs = [{"role": "system", "content": KRITIK_SYSTEM},
-            {"role": "user", "content": KRITIK_FRAGE.format(was=was), "_bilder": [bild]}]
+    print(f"{C.CYAN}» Bild{'vergleich' if frueher else 'kritik'}{C.RESET} (eigene Anfrage, sieht nur "
+          f"{'die zwei Bilder' if frueher else 'das Bild'}): {was[:100]}")
+    neu_ist_a = bool(frueher) and random.random() < 0.5
+    bilder = [bild] if not frueher else [bild, frueher] if neu_ist_a else [frueher, bild]
+    msgs = [{"role": "system", "content": KRITIK_SYSTEM.replace("ONE screenshot", "TWO screenshots")
+             .replace("visible in the picture", "visible in the pictures") if frueher else KRITIK_SYSTEM},
+            {"role": "user", "content": (VERGLEICH_FRAGE if frueher else KRITIK_FRAGE).format(was=was), "_bilder": bilder}]
     vorher = _MAX_TOKENS_RAISED
     if MAX_TOKENS_PER_CALL > 0:
         _MAX_TOKENS_RAISED = max(_max_tokens(), KRITIK_TOKENS)
@@ -5819,7 +5899,21 @@ def _bildkritik(bild, was):
     text = text.strip() if isinstance(text, str) else ""
     if grund == "length":       # abgeschnitten: nur ganze Zeilen behalten
         text = text[:text.rfind("\n") + 1].strip()
-    return text
+    return _vergleich_deuten(text, neu_ist_a) if frueher and text else text
+
+
+def _vergleich_deuten(text, neu_ist_a):
+    """Uebersetzt das blinde Urteil (A/B) in alt/neu."""
+    neu, alt = ("A", "B") if neu_ist_a else ("B", "A")
+    treffer = re.search(r"URTEIL\W{0,6}(A|B|GLEICH)\b", text)
+    urteil = treffer.group(1) if treffer else ""
+    satz = {neu: "Das NEUE Bild ist sichtbar besser.",
+            alt: "Das FRUEHERE Bild ist besser: die Aenderung hat das Bild verschlechtert. Nimm sie zurueck oder loese "
+                 "es anders.",
+            "GLEICH": "KEIN deutlicher Unterschied. Noch eine Runde mit denselben Mitteln bringt nichts: aendere Groesse, "
+                      "Form oder Aufbau der Stelle, nicht ihre Einzelheiten, und melde sie bis dahin nicht als verbessert.",
+            }.get(urteil, "Das Urteil war nicht eindeutig; lies die Zeilen darunter.")
+    return f"{satz}\n(Bild {alt} = das fruehere, Bild {neu} = das neue; der Pruefer wusste das nicht.)\n{text}"
 
 
 def do_browser_check(args):
@@ -5871,6 +5965,25 @@ def do_browser_check(args):
         return False, (f'FEHLER: "critique" ist ein kurzer Satz (hoechstens {KRITIK_MAX} Zeichen), der sagt, was das '
                        'Bild zeigt, z.B. "Level 2 eines Jump-and-Run, Herbstwald".')
     kritik = kritik.strip()
+    vergleich, frueher = args.get("compare") or "", None
+    if vergleich:
+        if not isinstance(vergleich, str) or not vergleich.lower().endswith(".png"):
+            return False, 'FEHLER: "compare" ist der Pfad eines frueheren Bildschirmfotos (.png), das du mit "save" abgelegt hast.'
+        error = _project_path_error(vergleich)
+        if error:
+            return False, error
+        if not kritik:
+            return False, 'FEHLER: "compare" braucht dazu "critique": ein Satz, was beide Bilder zeigen.'
+        try:
+            # jetzt lesen: "save" darf dasselbe Bild gleich durch das neue ersetzen
+            with open(vergleich, "rb") as f:
+                frueher = f.read(VERGLEICH_MAX_BYTES + 1)
+        except OSError:
+            return False, (f'FEHLER: "compare": {vergleich} gibt es nicht. Lege VOR der Aenderung mit "save" ein Bild ab '
+                           "und gib nachher dessen Pfad an.")
+        if len(frueher) > VERGLEICH_MAX_BYTES or not frueher.startswith(b"\x89PNG"):
+            return False, f'FEHLER: "compare": {vergleich} ist kein PNG-Bild oder zu gross.'
+        frueher = base64.b64encode(frueher).decode()
     watch, fps = args.get("watch") or "", args.get("fps") or 0
     if not isinstance(watch, str) or len(watch) > BEOBACHTE_MAX:
         return False, (f'FEHLER: "watch" ist ein JavaScript-Ausdruck (hoechstens {BEOBACHTE_MAX} Zeichen), der in der '
@@ -5884,6 +5997,8 @@ def do_browser_check(args):
     fps = int(fps)
     if (watch or fps) and teile.scheme != "file" and not _lokale_adresse(url):
         return False, 'FEHLER: "watch" und "fps" gibt es nur fuer lokale Seiten.'
+    if any(s.get("until") for s in schritte) and teile.scheme != "file" and not _lokale_adresse(url):
+        return False, 'FEHLER: "until" gibt es nur fuer lokale Seiten.'
     browser = _find_browser()
     if not browser:
         UI_DIRTY, UI_BEDIENT = False, None  # ohne Browser kann der Check nicht verlangt werden
@@ -6020,8 +6135,10 @@ def do_browser_check(args):
                           "ueberlappt, gequetscht, falsch beschriftet, schlecht lesbar oder leer, das "
                           "Inhalt haben sollte? Was an deiner Arbeit liegt, behebe.")
             if kritik:
-                urteil = _bildkritik(NEUE_BILDER[-1], kritik)
-                zeilen.append("BILDKRITIK (eigene Anfrage, die nur dieses Bild gesehen hat, nicht deinen Code):\n"
+                urteil = _bildkritik(NEUE_BILDER[-1], kritik, *([frueher] if frueher else []))
+                zeilen.append(f"BILDVERGLEICH mit {vergleich} (eigene Anfrage, die nur die zwei Bilder gesehen hat):\n"
+                              + (urteil or "(keine Antwort erhalten)") if frueher else
+                              "BILDKRITIK (eigene Anfrage, die nur dieses Bild gesehen hat, nicht deinen Code):\n"
                               + (urteil or "(keine Antwort erhalten)") + "\nNimm die Punkte ernst, die im Bild "
                               "stimmen, behebe sie und lass danach erneut urteilen. Was an der Aufgabe vorbeigeht, "
                               "lass weg.")
@@ -6103,20 +6220,23 @@ NATIVE_TOOLS = [
                  "the result is taken; each call starts with a fresh page load. target = visible "
                  "label or CSS selector. press takes a key in text (Enter, Escape, Control+K); "
                  "hold keeps the keys in text down for seconds (games: ArrowRight+Space); "
-                 "wait waits for text to appear. save = new .png file in the project that keeps "
+                 "wait waits for text to appear, or with until (a JavaScript expression) for up to seconds "
+                 "until it is true, e.g. until a self-playing test run has finished. save = new .png file in the project that keeps "
                  "the screenshot. critique = one sentence saying what the screen shows; a second "
-                 "reviewer that sees only the screenshot then lists its weakest spots. watch = a "
+                 "reviewer that sees only the screenshot then lists its weakest spots. compare = path of an "
+                 "earlier screenshot (made with save) of the same view, together with critique: the reviewer "
+                 "then says, without knowing which is new, whether the change is really visible. watch = a "
                  "JavaScript expression read in the page all through the steps (a global such as "
                  "window.gameState, or a function returning {lives, score, x}): you get its value per "
                  "step, the moments a rarely changing value flipped, and a screenshot of those moments. "
                  "fps = frames per second the page is made to draw (30, 120): the same steps must give "
                  "the same watched values at every rate.",
-                 {"url": _STR, "path": _STR, "save": _STR, "critique": _STR, "watch": _STR,
+                 {"url": _STR, "path": _STR, "save": _STR, "critique": _STR, "compare": _STR, "watch": _STR,
                   "fps": {"type": "integer", "minimum": FPS_GRENZEN[0], "maximum": FPS_GRENZEN[1]}, "steps": {"type": "array", "maxItems": 20, "items": {
                      "type": "object", "properties": {
                          "do": {"type": "string", "enum": list(_SCHRITT_ARTEN)},
-                         "target": _STR, "text": _STR,
-                         "seconds": {"type": "number", "minimum": 0.1, "maximum": HALTEN_MAX}},
+                         "target": _STR, "text": _STR, "until": _STR,
+                         "seconds": {"type": "number", "minimum": 0.1, "maximum": WARTEN_MAX}},
                      "required": ["do"], "additionalProperties": False}}}),
     _tool_schema("explore", "Explore broadly with isolated read-only context.",
                  {"task": _PATH}, ("task",)),
@@ -6279,7 +6399,7 @@ Available actions (field "action"):
   grep        -> {"action":"grep","pattern":"<text or regex>"}  (searches file CONTENTS, returns file:line)
   ask         -> {"action":"ask","question":"<question for the user>","options":["<suggested answer>","<other answer>"]}
   run         -> {"action":"run","command":"<shell command>"}  (optional: "background":true for long-running processes like dev servers, "timeout":<sec, max 300>)
-  browser_check -> {"action":"browser_check","url":"http://127.0.0.1:<port>/"}  (loads a LOCAL page in a headless browser: console errors with source line + the text visible after JavaScript ran; alternatively "path":"<html file>"; optional "steps":[{"do":"click|type|select|press|hold|wait","target":"<visible label or CSS selector>","text":"<text or key>"}] operate the page like a user first; hold keeps keys down, e.g. {"do":"hold","text":"ArrowRight+Space","seconds":2}, for games; optional "critique":"<one sentence: what this screen shows>" lets a second reviewer, who sees only the screenshot, list its weakest spots; optional "watch":"<JavaScript expression read in the page during the steps, e.g. window.gameState>" reports its value per step, when a rarely changing value (lives, score) flipped and a screenshot of that moment; optional "fps":30|120 makes the page draw that many frames per second)
+  browser_check -> {"action":"browser_check","url":"http://127.0.0.1:<port>/"}  (loads a LOCAL page in a headless browser: console errors with source line + the text visible after JavaScript ran; alternatively "path":"<html file>"; optional "steps":[{"do":"click|type|select|press|hold|wait","target":"<visible label or CSS selector>","text":"<text or key>"}] operate the page like a user first; hold keeps keys down, e.g. {"do":"hold","text":"ArrowRight+Space","seconds":2}, for games; wait can wait for a condition, e.g. {"do":"wait","until":"window.gameState().over","seconds":90}; optional "critique":"<one sentence: what this screen shows>" lets a second reviewer, who sees only the screenshot, list its weakest spots; optional "compare":"<earlier .png made with save>" with critique: the reviewer says, without knowing which is new, whether the change is really visible; optional "watch":"<JavaScript expression read in the page during the steps, e.g. window.gameState>" reports its value per step, when a rarely changing value (lives, score) flipped and a screenshot of that moment; optional "fps":30|120 makes the page draw that many frames per second)
   finish      -> {"action":"finish","summary":"<short summary>","assumptions":["<decision you made for the user>"]}
 
 Do NOT use <tool_call> tags, XML-style function calls (e.g. <function=...>),
@@ -6495,7 +6615,9 @@ your work after the last change (at least one run with exit=0):
      same way: {"do":"hold","text":"ArrowRight+Space","seconds":2} keeps keys
      down. 3D (WebGL) is shown too, so judge the picture you get back. When
      looks matter, add "critique":"<what the screen shows>": a reviewer who
-     sees only the picture names what still looks unfinished. To test how a
+     sees only the picture names what still looks unfinished. Before you
+     change how something looks, keep a picture with "save" and pass it as
+     "compare" afterwards: you learn whether anyone can see the change. To test how a
      game PLAYS, expose its state (window.gameState = () => ({lives, score,
      x, y})) and add "watch":"window.gameState": you get the values per step
      and a screenshot of the moment a life was lost. Run the same steps with

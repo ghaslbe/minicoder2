@@ -450,7 +450,20 @@ python3 mc.py --check --plan --max-steps 60 "Erstelle ... und pruefe es wirklich
   `Muse-Glimmer-1.5-30B` meldete als Erbauer eines Spiels alle Schwächen als
   behoben; frisch und nur mit dem Bild gefragt, nannte dasselbe Modell die
   einfarbige Fläche mit harter Kante, Bäume aus glatten Kegeln ohne Stamm und
-  Münzen ohne Glanz. Verdeckte, gesperrte oder
+  Münzen ohne Glanz.
+
+  **Vorher und nachher vergleichen (`compare`):** Die Kritik an einem einzelnen
+  Bild findet immer Schwächen, sagt aber nicht, ob eine Änderung etwas gebracht
+  hat. Legt das Modell vorher mit `"save"` ein Bild ab und gibt es danach
+  zusammen mit `critique` als `"compare":"<pfad.png>"` an, bekommt der Prüfer
+  beide Bilder in zufälliger Reihenfolge und ohne zu wissen, welches das neue
+  ist. Er urteilt A, B oder gleich; `mc.py` übersetzt das in „das neue ist
+  besser“, „das frühere ist besser“ oder „kein deutlicher Unterschied“. Probe
+  mit `Muse-Glimmer-1.5-30B` an vier Bildpaaren (zweimal dasselbe Bild, eine
+  kleine Verbesserung, ein großer Umbau und derselbe Umbau rückwärts): viermal
+  das richtige Urteil. Vier Paare sind eine Stichprobe, keine Messreihe.
+
+  Verdeckte, gesperrte oder
   fehlende Elemente werden mit Grund gemeldet. Versteht das Modell Bilder, bekommt
   es das Bildschirmfoto dazu (erkannt über die Modell-Angaben des Servers;
   `MC_VISION=1`/`0` erzwingt es bzw. schaltet es ab).
@@ -474,6 +487,17 @@ python3 mc.py --check --plan --max-steps 60 "Erstelle ... und pruefe es wirklich
   Seiten. Der Skill `spieltest` (unter `mc_skills/`) macht daraus einen Ablauf:
   Zustand lesbar machen, jede Welt anspielen, jeden verlorenen Treffer am
   Momentfoto prüfen, Bildraten vergleichen, beheben, dieselben Züge erneut messen.
+
+  **Warten, bis etwas eintritt (`until`):** `{"do":"wait","until":"<JavaScript-Ausdruck>",
+  "seconds":120}` wartet, bis der Ausdruck in der Seite wahr wird, höchstens
+  180 s je Schritt und 300 s je Aufruf. Mit `watch` steht dazwischen immer
+  wieder der Stand im Ergebnis. Gedacht ist das für einen Testspieler: Feste
+  Tastenfolgen kommen nie bis ans Ende einer Spielwelt, ein Autopilot im Spiel
+  (`?bot=1`, drückt nur dieselben Tasten wie ein Mensch) schon. Tritt die
+  Bedingung nicht ein, ist das ein Befund mit dem letzten Stand und einem Foto
+  der Stelle. Auch `until` gibt es nur für lokale Seiten. Welche Momentfotos
+  ans Modell gehen, richtet sich nach der Reihenfolge der Felder in `watch`:
+  das Wichtigste zuerst (`{leben, zustand, punkte, x, y}`).
 
   **Bilder im Verlauf:** Die letzten 20 Ergebnisse mit Bildschirmfoto behalten
   ihr Bild. Ältere verlieren es in Blöcken von zehn, nicht eines je Schritt:
@@ -1078,6 +1102,12 @@ Kristalle, Grasbüschel und Plattformen mit überstehender Decke. Die Level
 blieben gleich.
 
 ![Zwei Welten vor und nach dem Lauf mit Bausteinen](docs/screenshots/spielgrafik-mit-bausteinen.jpg)
+
+Der Baustein `plattform` hatte in der ersten Fassung einen Fehler, der erst im
+fertigen Spiel auffiel: Der Rumpf lief nach unten so schräg zu, dass kein Licht
+auf ihn fiel, und die Unterseite war ein schwarzer Zackenrand. Jetzt steht die
+Vorderseite fast senkrecht, die Erde hat Schichten, Steine und Wurzeln, und die
+Decke hängt in einem Stück mit runden Lappen über.
 
 **Skill `spieltest`.** `mc_skills/spieltest.md` ist das Gegenstück für das
 Spielgefühl: Zustand lesbar machen (`window.spielstand`), jede Welt mit

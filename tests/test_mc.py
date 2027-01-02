@@ -2943,6 +2943,114 @@ def test_browser_check_bildkritik_fragt_frisch_und_nur_mit_dem_bild(monkeypatch)
     assert "critique" in mc.system_prompt(True)
 
 
+_BOTSPIEL = """<!doctype html><title>Bot</title><body><p id=t>los</p><script>
+let leben = 3, hoehe = 9, x = 0, zustand = 'spiel';
+setInterval(() => { x += 1.5; }, 20);
+for (const t of [300, 700, 1100, 1500]) setTimeout(() => { hoehe -= 1; }, t);
+setTimeout(() => { leben = 2; }, 1900);
+setTimeout(() => { zustand = 'ziel'; }, 2600);
+window.stand = () => ({leben, zustand, hoehe, x});
+</script>"""
+
+
+@pytest.mark.skipif(not mc._find_browser(), reason="kein Chromium-artiger Browser installiert")
+def test_browser_check_wartet_bis_der_testspieler_fertig_ist(monkeypatch):
+    with open("bot.html", "w", encoding="utf-8") as f:
+        f.write(_BOTSPIEL)
+    monkeypatch.setattr(mc, "_model_sees", lambda m: False)
+    def warte(until, seconds, **mehr):
+        return mc.do_browser_check({"path": "bot.html", "steps": [{"do": "wait", "until": until, "seconds": seconds}], **mehr})
+    # eintreten: weiter, sobald es wahr ist, nicht erst nach der vollen Zeit
+    beginn = mc.time.monotonic()
+    ok, msg = warte("window.stand().zustand === 'ziel'", 60, watch="window.stand")
+    assert ok and "ok nach" in msg and "zustand=ziel" in msg and mc.time.monotonic() - beginn < 30, msg
+    # ausbleiben: ein Befund mit dem letzten Stand und Zwischenstaenden, damit man sieht, wo es haengt
+    ok, msg = warte("window.stand().zustand === 'mond'", 6, watch="window.stand")
+    assert not ok and '"until" ist nach 6 s nicht eingetreten' in msg and "Stand: leben=2" in msg and "nach 5 s: leben=" in msg, msg
+    # ein Tippfehler im Ausdruck kostet nicht die ganze Wartezeit
+    beginn = mc.time.monotonic()
+    ok, msg = warte("window.stand(", 60)
+    assert not ok and "kein gueltiger Ausdruck" in msg and mc.time.monotonic() - beginn < 30, msg
+    ok, msg = warte("gibtsNicht.zustand", 1)
+    assert not ok and "zuletzt nicht lesbar" in msg and "gibtsNicht" in msg, msg
+
+
+def test_momentfotos_zeigen_zuerst_das_wichtigste_feld():
+    class Cdp:
+        def __init__(self, staende):
+            self.staende = iter(staende)
+
+        def call(self, name, *a, **k):
+            return {"data": "x"} if name == "Page.captureScreenshot" else {"result": {"value": json.dumps(next(self.staende))}}
+    # die Hoehe wechselt dreimal nach unten, erst danach faellt ein Leben
+    folge = [(3, 9), (3, 8), (3, 8), (3, 7), (3, 7), (3, 6), (3, 6), (2, 6)]
+    b = mc._Beobachter(Cdp([{"leben": l, "y": y} for l, y in folge]), "stand")
+    b.start = 0
+    for _ in folge:
+        b.probe()
+    ereignisse, fotos = b.ergebnis()
+    assert len(ereignisse) == 4 and len(fotos) == mc.MOMENT_FOTOS
+    assert [f["name"] for f in fotos].count("leben") == 1
+
+
+def test_wait_mit_until_wird_geprueft(monkeypatch):
+    for schritte, grund in (([{"do": "click", "target": "x", "until": "1"}], '"until" gibt es nur bei wait'),
+                            ([{"do": "wait", "until": "x" * 301}], '"until" gibt es nur bei wait'),
+                            ([{"do": "wait", "until": 5}], "muessen Text sein"),
+                            ([{"do": "wait", "until": "1", "seconds": 999}], "zwischen 0.1 und 180"),
+                            ([{"do": "wait", "until": "1", "seconds": True}], "zwischen 0.1 und 180"),
+                            ([{"do": "wait", "until": "1", "seconds": 160}] * 2, "hoechstens 300 s"),
+                            ([{"do": "hold", "text": "a", "seconds": 60}], "zwischen 0.1 und 10")):
+        assert grund in mc._pruefe_schritte(schritte), schritte
+    assert mc._pruefe_schritte([{"do": "wait", "until": "window.fertig", "seconds": 120}, {"do": "wait", "seconds": 5}]) == ""
+    monkeypatch.setattr(mc, "WEB", True)
+    monkeypatch.setattr(mc, "_fremde_adresse_fehler", lambda url: "")
+    monkeypatch.setattr(mc, "_find_browser", lambda: pytest.fail("darf keinen Browser starten"))
+    ok, msg = mc.do_browser_check({"url": "https://example.com/", "steps": [{"do": "wait", "until": "document.cookie"}]})
+    assert not ok and "nur fuer lokale Seiten" in msg
+    assert '"until"' in mc.system_prompt(True) and '"compare"' in mc.system_prompt(True)
+
+
+@pytest.mark.skipif(not mc._find_browser(), reason="kein Chromium-artiger Browser installiert")
+def test_bildvergleich_ist_blind_und_wird_uebersetzt(monkeypatch):
+    with open("spiel.html", "w", encoding="utf-8") as f:
+        f.write(_SPIELSEITE)
+    alt = b"\x89PNG-frueher"
+    with open("vorher.png", "wb") as f:
+        f.write(alt)
+    alt64 = mc.base64.b64encode(alt).decode()
+    gefragt, antwort = [], ["URTEIL: A\nMitte: mehr Tiefe.", "stop"]
+    monkeypatch.setattr(mc, "_chat_once_retry", lambda msgs, model: gefragt.append(msgs) or tuple(antwort))
+    monkeypatch.setattr(mc, "_model_sees", lambda m: True)
+    def pruefe(zufall, urteil):
+        monkeypatch.setattr(mc.random, "random", lambda: zufall)
+        antwort[0] = urteil
+        mc.NEUE_BILDER.clear()
+        ok, msg = mc.do_browser_check({"path": "spiel.html", "critique": "Testseite", "compare": "vorher.png"})
+        assert ok and "BILDVERGLEICH mit vorher.png" in msg, msg
+        return msg, gefragt[-1][1]
+    msg, frage = pruefe(0.1, "URTEIL: A\nMitte: mehr Tiefe.")       # neu liegt auf A
+    assert "NEUE Bild ist sichtbar besser" in msg and frage["_bilder"] == [mc.NEUE_BILDER[-1], alt64]
+    assert "mehr Tiefe" in msg and "vorher" not in frage["content"].lower() and "compare" not in frage["content"]
+    msg, frage = pruefe(0.9, "**URTEIL: A**")                       # neu liegt auf B
+    assert "FRUEHERE Bild ist besser" in msg and frage["_bilder"] == [alt64, mc.NEUE_BILDER[-1]]
+    assert "KEIN deutlicher Unterschied" in pruefe(0.9, "URTEIL: GLEICH")[0]
+    assert "nicht eindeutig" in pruefe(0.9, "Beide sind schoen.")[0]
+    # das fruehere Bild wird gelesen, bevor "save" es ersetzt
+    mc.GESPEICHERTE_FOTOS.add(os.path.realpath("vorher.png"))
+    assert mc.do_browser_check({"path": "spiel.html", "critique": "T", "compare": "vorher.png", "save": "vorher.png"})[0]
+    assert alt64 in gefragt[-1][1]["_bilder"] and open("vorher.png", "rb").read() != alt
+    mc.GESPEICHERTE_FOTOS.discard(os.path.realpath("vorher.png"))
+    with open("text.png", "w") as f:
+        f.write("kein Bild")
+    for falsch, grund in (({"compare": "gibtsnicht.png", "critique": "T"}, "gibt es nicht"), ({"compare": "text.png", "critique": "T"}, "kein PNG"),
+                          ({"compare": "../x.png", "critique": "T"}, ""), ({"compare": 5, "critique": "T"}, '"compare" ist der Pfad'),
+                          ({"compare": "text.png"}, 'braucht dazu "critique"')):
+        anzahl = len(gefragt)
+        ok, msg = mc.do_browser_check({"path": "spiel.html", **falsch})
+        assert not ok and grund in msg and len(gefragt) == anzahl, falsch
+
+
 def test_vorlagen_eines_skills_kommen_ins_projekt(tmp_path, capsys):
     # Das Modell darf nur im Projekt lesen: die Vorlagen eines globalen Skills werden hineingelegt.
     quelle = tmp_path / "global" / "bauen"
@@ -2971,7 +3079,7 @@ def test_hold_schritt_wird_geprueft():
                            ({"do": "hold"}, "braucht in \"text\" die Tasten"),
                            ({"do": "hold", "text": "a", "seconds": 60}, "zwischen 0.1 und 10"),
                            ({"do": "hold", "text": "a", "seconds": True}, "zwischen 0.1 und 10"),
-                           ({"do": "click", "target": "x", "seconds": 1}, "nur bei hold")):
+                           ({"do": "click", "target": "x", "seconds": 1}, "nur bei hold und wait")):
         assert grund in mc._pruefe_schritte([schritt]), schritt
     assert mc._pruefe_schritte([{"do": "hold", "text": "ArrowLeft"}, {"do": "hold", "target": "Space", "seconds": 0.2}]) == ""
     assert [t["code"] for t in mc._halte_tasten("Shift+ArrowRight+space+a")] == ["ShiftLeft", "ArrowRight", "Space", "KeyA"]

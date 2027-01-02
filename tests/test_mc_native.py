@@ -201,7 +201,7 @@ def test_raise_max_tokens_grenzen(native, monkeypatch):
     ("unknown", {}), ("read_file", []),
     ("browser_check", {"url": "x", "steps": [{"do": "hold", "text": "a", "seconds": "2"}]}),
     ("browser_check", {"url": "x", "steps": [{"do": "hold", "text": "a", "seconds": True}]}),
-    ("browser_check", {"url": "x", "steps": [{"do": "hold", "text": "a", "seconds": 11}]}),
+    ("browser_check", {"url": "x", "steps": [{"do": "wait", "until": "x", "seconds": 181}]}),
 ])
 def test_native_arguments_are_validated_before_dispatch(name, args):
     actions = mc._native_actions(mc.NativeReply(calls=[call(name, args)]), mc._native_tools())

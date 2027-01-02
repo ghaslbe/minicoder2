@@ -78,6 +78,27 @@ Sind in dieser Sitzung oder in der Aufgabe Dienste beschrieben, die Bilder
 oder Toene erzeugen, nutze sie fuer Texturen, Posen und Hintergruende, statt
 Platzhalter zu zeichnen.
 
+11. ERST DIE GROESSE, DANN DIE ZIERDE. Wirkt eine Stelle trotz Textur billig,
+   ist sie meist zu klein, zu flach oder falsch aufgebaut. Ein Wasserbecken, das
+   eine halbe Figur breit ist, wird mit keiner Textur ein Teich: mach es
+   mehrere Figurenlaengen breit, mit Ufer, sichtbarem Grund und etwas darin.
+   Lege fuer jede Verbesserung ein Mass fest, bevor du zeichnest ("Teich: 6
+   Figuren breit, Ufer 1/4 Figur"). Aendert das Mass die Welt (breitere
+   Luecke), pruefe danach, dass man noch hindurchkommt.
+
+12. ALLES AUS EINER HAND. Was nebeneinander steht, hat denselben Detailgrad: ein
+   kantiger Klotzbaum neben einem Baum mit Laub sieht nach Fehler aus. Keine
+   Flaeche im Bild ist reines Schwarz, auch keine Unterseite und kein Erdreich
+   unter dem Boden: dort gehoeren Erde, Steine, Wurzeln und etwas Licht hin.
+
+NACHWEISEN, DASS MAN ES SIEHT. Lege VOR jeder groesseren Aenderung ein Bild ab
+("save":".mc-runtime/bilder/teich-vorher.png") und mach danach mit DENSELBEN
+Schritten ein neues, mit "compare":".mc-runtime/bilder/teich-vorher.png" und
+"critique". Der Pruefer weiss nicht, welches Bild das neue ist. Sagt er "KEIN
+deutlicher Unterschied", ist die Stelle nicht verbessert: aendere Groesse, Form
+oder Aufbau. Sagt er, das fruehere sei besser, nimm die Aenderung zurueck. Im
+Bericht nennst du nur die Stellen verbessert, bei denen das neue Bild gewann.
+
 ABLAUF: ansehen -> Liste -> eine Gruppe von Punkten umsetzen -> WIEDER ansehen
 und gegen die Liste pruefen -> naechste Gruppe. Mindestens drei solche
 Durchgaenge, jeder mit "critique". Hoere nicht auf, weil der Code fertig ist,
